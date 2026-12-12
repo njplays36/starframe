@@ -1,0 +1,1492 @@
+/* Starframe — UI controller */
+(function () {
+  'use strict';
+
+  const SF = window.Starframe;
+  const { clamp } = SF.util;
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  /* ───────────────────────── state ───────────────────────── */
+  const state = {
+    project: SF.createProject(),
+    tool: 'brush',
+    color: '#ffffff',
+    altColor: '#14161b',
+    size: 6,
+    opacity: 1,
+    smoothing: 3,
+    tolerance: 32,
+    closeGaps: true,
+    filled: false,
+    zoom: 1,
+    pan: { x: 0, y: 0 },
+    playing: false,
+    loop: true,
+    clipboard: null,     // frame clipboard: { layers: [{name, visible, opacity, cel}] }
+    selection: null,     // { x, y, w, h } in canvas space
+    floating: null,      // { canvas, w, h, x, y }
+    recent: ['#ffffff', '#ff5c8a', '#6c8cff', '#ffe66d', '#4cc36a', '#14161b'],
+  };
+
+  const el = {
+    app: $('#app'),
+    stageWrap: $('#stageWrap'),
+    stage: $('#stage'),
+    stack: $('#canvasStack'),
+    cvMain: $('#cvMain'),
+    cvBack: $('#cvBack'),
+    cvFront: $('#cvFront'),
+    cvOverlay: $('#cvOverlay'),
+    stageBadge: $('#stageBadge'),
+    options: $('#options'),
+    toolRail: $('#toolRail'),
+    layerList: $('#layerList'),
+    palette: $('#palette'),
+    swatches: $('#swatches'),
+    tlRuler: $('#tlRuler'),
+    tlRows: $('#tlRows'),
+    tlGutter: $('#tlGutter'),
+    tlScroll: $('#tlScroll'),
+    tlPlayhead: $('#tlPlayhead'),
+    status: $('#status'),
+    toasts: $('#toasts'),
+    modalBackdrop: $('#modalBackdrop'),
+    modalTitle: $('#modalTitle'),
+    modalText: $('#modalText'),
+    modalActions: $('#modalActions'),
+  };
+
+  const ctxMain = el.cvMain.getContext('2d', { willReadFrequently: true });
+  const ctxBack = el.cvBack.getContext('2d');
+  const ctxFront = el.cvFront.getContext('2d');
+  const ctxOverlay = el.cvOverlay.getContext('2d');
+
+  let undo = new SF.UndoStack(48);
+
+  /* ───────────────────────── toasts ───────────────────────── */
+  function toast(msg, kind = '') {
+    const t = document.createElement('div');
+    t.className = 'toast ' + kind;
+    t.textContent = msg;
+    el.toasts.appendChild(t);
+    setTimeout(() => {
+      t.style.transition = 'opacity .2s ease, transform .2s ease';
+      t.style.opacity = '0';
+      t.style.transform = 'translateY(6px)';
+      setTimeout(() => t.remove(), 220);
+    }, 1900);
+  }
+  function status(msg) { el.status.textContent = msg; }
+
+  /* ───────────────────────── canvas sizing / zoom ───────────────────────── */
+  function fitStage() {
+    const p = state.project;
+    const pad = 56;
+    const availW = Math.max(120, el.stageWrap.clientWidth - pad);
+    const availH = Math.max(120, el.stageWrap.clientHeight - pad);
+    const z = Math.min(availW / p.width, availH / p.height);
+    state.zoom = clamp(z, 0.05, 4);
+    applyZoom();
+  }
+
+  function applyZoom() {
+    const p = state.project;
+    const w = p.width * state.zoom;
+    const h = p.height * state.zoom;
+    el.stack.style.width = w + 'px';
+    el.stack.style.height = h + 'px';
+    el.stage.style.width = w + 'px';
+    el.stage.style.height = h + 'px';
+    el.stage.style.transform = 'translate(' + state.pan.x + 'px,' + state.pan.y + 'px)';
+    $('#zoomLabel').textContent = Math.round(state.zoom * 100) + '%';
+    el.stageBadge.textContent = p.width + ' × ' + p.height + '  ·  ' + Math.round(state.zoom * 100) + '%';
+    drawOverlay();
+  }
+
+  function setZoom(z, anchor) {
+    const prev = state.zoom;
+    const next = clamp(z, 0.05, 4);
+    if (Math.abs(next - prev) < 0.0001) return;
+    state.zoom = next;
+    applyZoom();
+  }
+
+  /* ───────────────────────── render ───────────────────────── */
+  let rafPending = false;
+  function requestRender() {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => { rafPending = false; renderCanvas(); });
+  }
+
+  function renderCanvas() {
+    const p = state.project;
+    const cel = SF.activeCel(p);
+    ctxMain.clearRect(0, 0, p.width, p.height);
+    // paint the visible layers below the active one, so you see the frame as it plays
+    for (let i = 0; i < p.activeLayer; i++) {
+      const layer = p.layers[i];
+      const lcel = layer.cels[p.frame];
+      if (!layer.visible || !lcel) continue;
+      ctxMain.globalAlpha = layer.opacity;
+      ctxMain.drawImage(lcel.canvas, 0, 0);
+    }
+    ctxMain.globalAlpha = 1;
+    if (cel) {
+      ctxMain.drawImage(cel.canvas, 0, 0);
+      if (state.floating) {
+        ctxMain.drawImage(state.floating.canvas, state.floating.x, state.floating.y);
+      }
+    }
+    renderOnion();
+    drawOverlay();
+  }
+
+  function renderOnion() {
+    const p = state.project;
+    ctxBack.clearRect(0, 0, p.width, p.height);
+    if (!p.onion.on) { el.cvBack.style.opacity = '0'; return; }
+    el.cvBack.style.opacity = '1';
+    SF.drawOnion(p, ctxBack, p.width, p.height);
+  }
+
+  function drawOverlay() {
+    const p = state.project;
+    ctxOverlay.clearRect(0, 0, p.width, p.height);
+    ctxOverlay.save();
+    if (state.selection) {
+      const s = state.selection;
+      ctxOverlay.setLineDash([6 / state.zoom, 5 / state.zoom]);
+      ctxOverlay.lineWidth = 1.5 / state.zoom;
+      ctxOverlay.strokeStyle = '#6c8cff';
+      ctxOverlay.strokeRect(s.x, s.y, s.w, s.h);
+      ctxOverlay.setLineDash([]);
+    }
+    ctxOverlay.restore();
+  }
+
+  /* ───────────────────────── undo ───────────────────────── */
+  function snapshot() {
+    const p = state.project;
+    return {
+      frame: p.frame,
+      activeLayer: p.activeLayer,
+      layers: p.layers.map((l) => ({
+        id: l.id, name: l.name, visible: l.visible, locked: l.locked, opacity: l.opacity,
+        cels: l.cels.map((c) => {
+          const img = c.ctx.getImageData(0, 0, p.width, p.height);
+          return img;
+        }),
+      })),
+    };
+  }
+  function restore(snap) {
+    const p = state.project;
+    snap.layers.forEach((sl, i) => {
+      let layer = p.layers.find((l) => l.id === sl.id);
+      if (!layer) {
+        layer = SF.createLayer(sl.name, 1);
+        layer.id = sl.id;
+        p.layers.splice(i, 0, layer);
+      }
+      layer.name = sl.name;
+      layer.visible = sl.visible;
+      layer.locked = sl.locked;
+      layer.opacity = sl.opacity;
+      while (layer.cels.length < sl.cels.length) layer.cels.push(SF.blankCel(layer));
+      layer.cels.length = sl.cels.length;
+      sl.cels.forEach((img, ci) => layer.cels[ci].ctx.putImageData(img, 0, 0));
+    });
+    p.layers.length = snap.layers.length;
+    p.frames = Math.max(1, snap.layers[0] ? snap.layers[0].cels.length : 1);
+    p.activeLayer = clamp(snap.activeLayer, 0, p.layers.length - 1);
+    p.frame = clamp(snap.frame, 0, p.frames - 1);
+    renderAll();
+  }
+  function commit() {
+    undo.push(snapshot());
+    updateUndoButtons();
+  }
+  function undoStep() {
+    const s = undo.undo();
+    if (s) { restore(s); toast('Undo'); }
+    updateUndoButtons();
+  }
+  function redoStep() {
+    const s = undo.redo();
+    if (s) { restore(s); toast('Redo'); }
+    updateUndoButtons();
+  }
+  function updateUndoButtons() {
+    $('#btnUndo').disabled = !undo.canUndo();
+    $('#btnRedo').disabled = !undo.canRedo();
+  }
+
+  /* ───────────────────────── layer ops ───────────────────────── */
+  function addLayer() {
+    const p = state.project;
+    const layer = SF.createLayer('Layer ' + (p.layers.length + 1), p.frames);
+    p.layers.splice(p.activeLayer + 1, 0, layer);
+    p.activeLayer = p.activeLayer + 1;
+    commit(); renderAll(); toast('Layer added');
+  }
+
+  function duplicateLayer() {
+    const p = state.project;
+    const src = p.layers[p.activeLayer];
+    if (!src) return;
+    const layer = SF.createLayer(src.name + ' copy', p.frames);
+    layer.visible = src.visible;
+    layer.opacity = src.opacity;
+    layer.cels = src.cels.map((c) => SF.cloneCel(c));
+    p.layers.splice(p.activeLayer + 1, 0, layer);
+    p.activeLayer++;
+    commit(); renderAll(); toast('Layer duplicated');
+  }
+
+  function deleteLayer() {
+    const p = state.project;
+    if (p.layers.length <= 1) { toast('Need at least one layer', 'bad'); return; }
+    p.layers.splice(p.activeLayer, 1);
+    p.activeLayer = clamp(p.activeLayer, 0, p.layers.length - 1);
+    commit(); renderAll(); toast('Layer deleted');
+  }
+
+  function selectLayer(i) {
+    state.project.activeLayer = i;
+    renderAll();
+  }
+
+  function renderLayers() {
+    const p = state.project;
+    el.layerList.innerHTML = '';
+    // top-most layer first in the UI
+    for (let i = p.layers.length - 1; i >= 0; i--) {
+      const layer = p.layers[i];
+      const row = document.createElement('div');
+      row.className = 'layer-row' + (i === p.activeLayer ? ' active' : '') + (layer.visible ? '' : ' dim');
+      row.tabIndex = 0;
+      row.dataset.index = i;
+
+      const eye = document.createElement('button');
+      eye.className = 'mini-toggle' + (layer.visible ? '' : ' off');
+      eye.title = layer.visible ? 'Hide layer' : 'Show layer';
+      eye.setAttribute('aria-label', layer.visible ? 'Hide layer' : 'Show layer');
+      eye.innerHTML = layer.visible
+        ? '<svg viewBox="0 0 24 24"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>'
+        : '<svg viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 6.2A10.9 10.9 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3.2 3.6M6.3 7.6A16.6 16.6 0 0 0 2 12s3.6 6 10 6a10.6 10.6 0 0 0 4-.8"/></svg>';
+      eye.addEventListener('click', (e) => {
+        e.stopPropagation();
+        layer.visible = !layer.visible;
+        renderAll();
+      });
+
+      const name = document.createElement('input');
+      name.className = 'layer-name';
+      name.value = layer.name;
+      name.setAttribute('aria-label', 'Layer name');
+      name.addEventListener('click', (e) => e.stopPropagation());
+      name.addEventListener('change', () => {
+        layer.name = name.value.trim() || layer.name;
+        name.value = layer.name;
+        commit(); renderTimeline();
+      });
+      name.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') name.blur();
+        e.stopPropagation();
+      });
+
+      const meta = document.createElement('span');
+      meta.className = 'layer-meta';
+      meta.textContent = String(i + 1).padStart(2, '0');
+
+      row.append(eye, name, meta);
+      row.addEventListener('click', () => selectLayer(i));
+      row.addEventListener('keydown', (e) => { if (e.key === 'Enter') selectLayer(i); });
+      el.layerList.appendChild(row);
+    }
+  }
+
+  /* ───────────────────────── frame ops ───────────────────────── */
+  function goToFrame(f) {
+    const p = state.project;
+    p.frame = clamp(f, 0, p.frames - 1);
+    state.selection = null;
+    state.floating = null;
+    renderAll();
+  }
+
+  function addFrame(blank = true) {
+    const p = state.project;
+    const at = p.frame + 1;
+    p.layers.forEach((layer) => {
+      layer.cels.splice(at, 0, SF.blankCel(layer));
+    });
+    p.frames++;
+    p.frame = at;
+    commit(); renderAll();
+    status(blank ? 'Blank frame added' : 'Frame added');
+  }
+
+  function duplicateFrame() {
+    const p = state.project;
+    const at = p.frame + 1;
+    p.layers.forEach((layer) => {
+      const src = layer.cels[p.frame];
+      layer.cels.splice(at, 0, SF.cloneCel(src));
+    });
+    p.frames++;
+    p.frame = at;
+    commit(); renderAll();
+    toast('Frame duplicated');
+  }
+
+  function copyFrame() {
+    const p = state.project;
+    state.clipboard = {
+      layers: p.layers.map((layer) => {
+        const cel = layer.cels[p.frame];
+        return {
+          name: layer.name, visible: layer.visible, opacity: layer.opacity,
+          canvas: (() => { const c = SF.util.makeCanvas(p.width, p.height); c.getContext('2d').drawImage(cel.canvas, 0, 0); return c; })(),
+        };
+      }),
+    };
+    updatePasteButton();
+    toast('Frame copied');
+  }
+
+  function pasteFrame() {
+    const p = state.project;
+    if (!state.clipboard) { toast('Nothing copied yet', 'bad'); return; }
+    const at = p.frame + 1;
+    const clip = state.clipboard;
+    // match by index; extra clipboard layers become new layers
+    p.layers.forEach((layer, i) => {
+      const src = clip.layers[i];
+      const cel = SF.blankCel(layer);
+      if (src) cel.ctx.drawImage(src.canvas, 0, 0);
+      layer.cels.splice(at, 0, cel);
+    });
+    for (let i = p.layers.length; i < clip.layers.length; i++) {
+      const src = clip.layers[i];
+      const layer = SF.createLayer(src.name, 1);
+      layer.visible = src.visible;
+      layer.opacity = src.opacity;
+      layer.cels = [];
+      for (let f = 0; f < at; f++) layer.cels.push(SF.blankCel(layer));
+      const cel = SF.blankCel(layer);
+      cel.ctx.drawImage(src.canvas, 0, 0);
+      layer.cels.push(cel);
+      for (let f = at + 1; f < p.frames + 1; f++) layer.cels.push(SF.blankCel(layer));
+      p.layers.push(layer);
+    }
+    p.frames++;
+    p.frame = at;
+    commit(); renderAll();
+    toast('Frame pasted');
+  }
+
+  function updatePasteButton() {
+    $('#btnPasteFrame').disabled = !state.clipboard;
+  }
+
+  function deleteFrame() {
+    const p = state.project;
+    if (p.frames <= 1) { toast('Can’t delete the only frame', 'bad'); return; }
+    p.layers.forEach((layer) => layer.cels.splice(p.frame, 1));
+    p.frames--;
+    p.frame = clamp(p.frame, 0, p.frames - 1);
+    commit(); renderAll();
+    toast('Frame deleted');
+  }
+
+  function moveFrame(dir) {
+    const p = state.project;
+    const from = p.frame;
+    const to = clamp(from + dir, 0, p.frames - 1);
+    if (from === to) return;
+    p.layers.forEach((layer) => {
+      const [cel] = layer.cels.splice(from, 1);
+      layer.cels.splice(to, 0, cel);
+    });
+    p.frame = to;
+    commit(); renderAll();
+  }
+
+  function clearFrame() {
+    const p = state.project;
+    const layer = p.layers[p.activeLayer];
+    if (!layer) return;
+    layer.cels[p.frame].ctx.clearRect(0, 0, p.width, p.height);
+    commit(); renderAll();
+    toast('Cleared on ' + layer.name);
+  }
+
+  /* ───────────────────────── timeline render ───────────────────────── */
+  let cellWidth = 42;
+  const thumbCache = new WeakMap();
+
+  function thumbFor(cel) {
+    let t = thumbCache.get(cel);
+    if (t) return t;
+    const c = SF.util.makeCanvas(60, 34);
+    const cx = c.getContext('2d', { willReadFrequently: true });
+    cx.imageSmoothingQuality = 'low';
+    cx.drawImage(cel.canvas, 0, 0, 60, 34);
+    thumbCache.set(cel, c);
+    return c;
+  }
+
+  function renderTimeline() {
+    const p = state.project;
+    const root = document.documentElement;
+    root.style.setProperty('--cell', cellWidth + 'px');
+
+    // ruler
+    el.tlRuler.innerHTML = '';
+    for (let f = 0; f < p.frames; f++) {
+      const tick = document.createElement('div');
+      tick.className = 'tl-tick' + (f === p.frame ? ' current' : '');
+      tick.textContent = String(f + 1);
+      tick.title = 'Frame ' + (f + 1);
+      tick.addEventListener('click', () => goToFrame(f));
+      el.tlRuler.appendChild(tick);
+    }
+
+    // rows: top layer first
+    el.tlRows.innerHTML = '';
+    el.tlGutter.innerHTML = '';
+    for (let li = p.layers.length - 1; li >= 0; li--) {
+      const layer = p.layers[li];
+
+      const grow = document.createElement('div');
+      grow.className = 'tl-gutter-row' + (li === p.activeLayer ? ' active' : '');
+      grow.innerHTML = '<i class="dot"></i>';
+      const nm = document.createElement('span');
+      nm.textContent = layer.name;
+      grow.appendChild(nm);
+      grow.title = layer.name;
+      grow.addEventListener('click', () => selectLayer(li));
+      el.tlGutter.appendChild(grow);
+
+      const row = document.createElement('div');
+      row.className = 'tl-row';
+      row.dataset.layer = li;
+      for (let f = 0; f < p.frames; f++) {
+        const cell = document.createElement('div');
+        cell.className = 'tl-cell' + (f === p.frame ? ' current' : '');
+        cell.dataset.frame = f;
+        cell.title = layer.name + ' · frame ' + (f + 1);
+        const cel = layer.cels[f];
+        const thumb = thumbFor(cel);
+        cell.appendChild(thumb);
+        cell.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          state.project.activeLayer = li;
+          goToFrame(f);
+        });
+        row.appendChild(cell);
+      }
+      el.tlRows.appendChild(row);
+    }
+
+    updatePlayhead();
+    $('#frameCount').textContent = p.frames + (p.frames === 1 ? ' frame' : ' frames');
+  }
+
+  function updatePlayhead() {
+    const p = state.project;
+    const x = p.frame * cellWidth + cellWidth / 2;
+    el.tlPlayhead.style.display = 'block';
+    el.tlPlayhead.style.left = (x - 1) + 'px';
+    // keep the current frame in view
+    const sc = el.tlScroll;
+    const left = x - sc.clientWidth / 2;
+    if (x < sc.scrollLeft + 24 || x > sc.scrollLeft + sc.clientWidth - 24) {
+      sc.scrollTo({ left: Math.max(0, left), behavior: state.playing ? 'auto' : 'smooth' });
+    }
+  }
+
+  /* ───────────────────────── full render ───────────────────────── */
+  function renderAll() {
+    renderCanvas();
+    renderLayers();
+    renderTimeline();
+    updateToolUI();
+  }
+
+  /* ───────────────────────── palette ───────────────────────── */
+  function renderPalette() {
+    el.palette.innerHTML = '';
+    state.project.palette.forEach((c) => {
+      const b = document.createElement('button');
+      b.className = 'swatch';
+      b.style.setProperty('--c', c);
+      b.title = c;
+      b.setAttribute('aria-label', 'Colour ' + c);
+      b.addEventListener('click', () => setColor(c));
+      el.palette.appendChild(b);
+    });
+    renderRecent();
+  }
+  function renderRecent() {
+    el.swatches.innerHTML = '';
+    state.recent.slice(0, 6).forEach((c) => {
+      const b = document.createElement('button');
+      b.className = 'swatch';
+      b.style.setProperty('--c', c);
+      b.title = c;
+      b.setAttribute('aria-label', 'Recent colour ' + c);
+      b.addEventListener('click', () => setColor(c));
+      el.swatches.appendChild(b);
+    });
+  }
+  function setColor(c) {
+    state.color = c;
+    $('#primaryColor').value = c;
+    $('#colorMain').value = c;
+    state.recent = [c, ...state.recent.filter((x) => x !== c)].slice(0, 6);
+    renderRecent();
+  }
+
+  /* ───────────────────────── pointer input ───────────────────────── */
+  const pointer = {
+    active: false, id: null, last: null, start: null, shift: false, alt: false,
+    prevPts: [], preview: null,
+  };
+
+  function toCanvasPt(e) {
+    const r = el.cvMain.getBoundingClientRect();
+    const p = state.project;
+    return {
+      x: ((e.clientX - r.left) / r.width) * p.width,
+      y: ((e.clientY - r.top) / r.height) * p.height,
+    };
+  }
+
+  function smoothPoint(raw) {
+    // exponential smoothing for a stable hand-drawn line
+    const k = 0.55 + 0.4 * (1 - state.smoothing / 10);
+    if (!pointer.last) return raw;
+    const nx = pointer.last.x + (raw.x - pointer.last.x) * k;
+    const ny = pointer.last.y + (raw.y - pointer.last.y) * k;
+    return { x: nx, y: ny };
+  }
+
+  function brushOpts(color, size, alpha) {
+    return {
+      strokeStyle: color, fillStyle: color,
+      globalAlpha: alpha, lineWidth: size,
+      lineCap: 'round', lineJoin: 'round',
+    };
+  }
+
+  function stampDot(ctx, pt, size, opts) {
+    SF.drawDot(ctx, pt.x, pt.y, size, opts);
+  }
+
+  function strokeSegment(ctx, a, b, size, opts) {
+    SF.drawLine(ctx, a, b, size, opts);
+    // fill gaps between widely spaced samples
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    if (d > size * 0.5) {
+      const steps = Math.ceil(d / Math.max(1, size * 0.35));
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        stampDot(ctx, { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, size, opts);
+      }
+    }
+  }
+
+  el.cvMain.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerUp);
+
+  function onPointerDown(e) {
+    if (e.button !== 0 && e.button !== 2) return;
+    const p = state.project;
+    el.cvMain.setPointerCapture(e.pointerId);
+    pointer.active = true;
+    pointer.id = e.pointerId;
+    pointer.shift = e.shiftKey;
+    pointer.alt = e.altKey;
+    const pt = toCanvasPt(e);
+    pointer.start = pt;
+    pointer.last = null;
+
+    const layer = p.layers[p.activeLayer];
+    if (layer && layer.locked && !['select', 'eyedropper', 'pan'].includes(state.tool)) {
+      toast('Layer is locked', 'bad');
+      pointer.active = false;
+      return;
+    }
+
+    switch (state.tool) {
+      case 'pan':
+        pointer.panStart = { x: e.clientX, y: e.clientY, px: state.pan.x, py: state.pan.y };
+        el.stage.classList.add('panning');
+        break;
+
+      case 'eyedropper': {
+        const c = pickColorAt(pt);
+        if (c) { setColor(c); toast('Picked ' + c); }
+        pointer.active = false;
+        break;
+      }
+
+      case 'fill': {
+        const cel = SF.activeCel(p);
+        const color = e.button === 2 ? state.altColor : state.color;
+        const changed = SF.floodFill(cel, pt.x, pt.y, color, {
+          tolerance: state.tolerance, closeGaps: state.closeGaps,
+        });
+        if (changed) { commit(); requestRender(); status('Filled'); }
+        pointer.active = false;
+        break;
+      }
+
+      case 'select': {
+        beginSelect(pt, e);
+        break;
+      }
+
+      case 'brush':
+      case 'pencil': {
+        const cel = SF.activeCel(p);
+        const color = e.button === 2 ? state.altColor : state.color;
+        const size = state.tool === 'pencil' ? Math.max(1, state.size * 0.25) : state.size;
+        const opts = brushOpts(color, size, state.opacity);
+        const smooth = state.tool === 'brush' ? state.smoothing : 0;
+        // snapshot the cel before the stroke so one undo removes the whole stroke
+        pointer.strokeBase = SF.cloneCel(cel);
+        pointer.cel = cel;
+        pointer.opts = opts;
+        pointer.size = size;
+        pointer.smooth = smooth;
+        pointer.last = pt;
+        stampDot(cel.ctx, pt, size, opts);
+        requestRender();
+        break;
+      }
+
+      case 'line':
+      case 'rect':
+      case 'ellipse': {
+        const cel = SF.activeCel(p);
+        const color = e.button === 2 ? state.altColor : state.color;
+        pointer.opts = brushOpts(color, state.size, state.opacity);
+        pointer.base = SF.util.makeCanvas(p.width, p.height);
+        pointer.base.getContext('2d').drawImage(cel.canvas, 0, 0);
+        pointer.drawing = true;
+        requestRender();
+        break;
+      }
+
+      default:
+        pointer.active = false;
+    }
+    if (e.button === 2) e.preventDefault();
+  }
+
+  function onPointerMove(e) {
+    const p = state.project;
+    const pt = toCanvasPt(e);
+    status(formatPos(pt));
+    if (!pointer.active || pointer.id !== e.pointerId) return;
+
+    if (state.tool === 'pan') {
+      state.pan.x = pointer.panStart.px + (e.clientX - pointer.panStart.x);
+      state.pan.y = pointer.panStart.py + (e.clientY - pointer.panStart.y);
+      applyZoom();
+      return;
+    }
+
+    if (state.tool === 'select') { moveSelect(pt, e); return; }
+
+    if (state.tool === 'brush' || state.tool === 'pencil') {
+      const cel = SF.activeCel(p);
+      const raw = pt;
+      let target = raw;
+      if (pointer.smooth > 0) {
+        const k = 0.55 + 0.4 * (1 - pointer.smooth / 10);
+        target = {
+          x: pointer.last.x + (raw.x - pointer.last.x) * k,
+          y: pointer.last.y + (raw.y - pointer.last.y) * k,
+        };
+      }
+      if (pointer.last) strokeSegment(cel.ctx, pointer.last, target, pointer.size, pointer.opts);
+      else stampDot(cel.ctx, target, pointer.size, pointer.opts);
+      pointer.last = target;
+      pointer.moved = true;
+      requestRender();
+      return;
+    }
+
+    if (pointer.drawing) {
+      const cel = SF.activeCel(p);
+      cel.ctx.clearRect(0, 0, p.width, p.height);
+      cel.ctx.drawImage(pointer.base, 0, 0);
+      let end = pt;
+      if (pointer.shift) {
+        // constrain: line to 45°, rect to square, ellipse to circle
+        const dx = pt.x - pointer.start.x, dy = pt.y - pointer.start.y;
+        if (state.tool === 'line') {
+          const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+          const len = Math.hypot(dx, dy);
+          end = { x: pointer.start.x + Math.cos(ang) * len, y: pointer.start.y + Math.sin(ang) * len };
+        } else {
+          const m = Math.max(Math.abs(dx), Math.abs(dy));
+          end = { x: pointer.start.x + Math.sign(dx || 1) * m, y: pointer.start.y + Math.sign(dy || 1) * m };
+        }
+      }
+      pointer.end = end;
+      SF.paintShape(cel.ctx, state.tool, pointer.start, end, {
+        color: pointer.opts.strokeStyle, opacity: state.opacity, filled: state.filled,
+      }, state.size, state.opacity);
+      requestRender();
+    }
+  }
+
+  function onPointerUp(e) {
+    if (!pointer.active || pointer.id !== e.pointerId) return;
+    pointer.active = false;
+    el.stage.classList.remove('panning');
+    const tool = state.tool;
+    if (tool === 'brush' || tool === 'pencil') {
+      // The stroke was drawn live; rebuild it on a clean copy so that a single
+      // undo removes the whole stroke rather than the last sampled segment.
+      const cel = pointer.cel;
+      if (cel && pointer.strokeBase) {
+        const live = SF.cloneCel(cel);
+        cel.ctx.clearRect(0, 0, cel.canvas.width, cel.canvas.height);
+        cel.ctx.drawImage(pointer.strokeBase.canvas, 0, 0);
+        pointer.strokeBase = null;
+        commit();                       // history now holds the clean, pre-stroke frame
+        cel.ctx.clearRect(0, 0, cel.canvas.width, cel.canvas.height);
+        cel.ctx.drawImage(live.canvas, 0, 0);
+        undo.replaceTop(snapshot());    // that history entry is the finished stroke
+      }
+      pointer.cel = null;
+      requestRender();
+      status('Drawn');
+    } else if (pointer.drawing) {
+      commit();
+      requestRender();
+      status('Shape drawn');
+    }
+    if (tool === 'select') endSelect();
+    pointer.drawing = false;
+    pointer.base = null;
+    pointer.last = null;
+  }
+
+  function formatPos(pt) {
+    const layer = state.project.layers[state.project.activeLayer];
+    return 'x ' + Math.round(pt.x) + '  y ' + Math.round(pt.y) +
+      '  ·  ' + (layer ? layer.name : '—') + '  ·  frame ' + (state.project.frame + 1);
+  }
+
+  function pickColorAt(pt) {
+    const p = state.project;
+    const cel = SF.activeCel(p);
+    if (!cel) return null;
+    const x = clamp(Math.floor(pt.x), 0, p.width - 1);
+    const y = clamp(Math.floor(pt.y), 0, p.height - 1);
+    const d = cel.ctx.getImageData(x, y, 1, 1).data;
+    if (d[3] === 0) return null;
+    return SF.util.rgbToHex(d[0], d[1], d[2]);
+  }
+
+  /* ───────────────────────── selection / move ───────────────────────── */
+  function beginSelect(pt, e) {
+    const p = state.project;
+    const cel = SF.activeCel(p);
+    if (!cel) return;
+    const s = state.selection;
+    const inside = s && pt.x >= s.x && pt.x <= s.x + s.w && pt.y >= s.y && pt.y <= s.y + s.h;
+
+    if (inside) {
+      // start dragging the selected pixels
+      const buf = SF.cutRect(cel, s);
+      if (e.altKey) {
+        // alt-drag copies: put the pixels back, drag a duplicate
+        cel.ctx.drawImage(buf.canvas, s.x, s.y);
+      }
+      state.floating = { canvas: buf.canvas, ctx: buf.ctx, w: buf.w, h: buf.h, x: s.x, y: s.y };
+      pointer.floating = true;
+      pointer.offset = { x: pt.x - s.x, y: pt.y - s.y };
+      state.selection = { x: s.x, y: s.y, w: s.w, h: s.h };
+      requestRender();
+      return;
+    }
+
+    // new marquee
+    if (state.floating) { dropFloating(); }
+    pointer.marquee = { x: pt.x, y: pt.y, w: 0, h: 0 };
+    state.selection = { x: pt.x, y: pt.y, w: 0, h: 0 };
+    drawOverlay();
+  }
+
+  function moveSelect(pt, e) {
+    const p = state.project;
+    if (pointer.floating && state.floating) {
+      state.floating.x = pt.x - pointer.offset.x;
+      state.floating.y = pt.y - pointer.offset.y;
+      state.selection = { x: state.floating.x, y: state.floating.y, w: state.floating.w, h: state.floating.h };
+      requestRender();
+      return;
+    }
+    if (pointer.marquee) {
+      const m = pointer.marquee;
+      const x = Math.min(m.x, pt.x), y = Math.min(m.y, pt.y);
+      const w = Math.abs(pt.x - m.x), h = Math.abs(pt.y - m.y);
+      state.selection = { x, y, w, h };
+      drawOverlay();
+    }
+  }
+
+  function endSelect() {
+    const p = state.project;
+    const cel = SF.activeCel(p);
+    if (pointer.floating && state.floating) {
+      const f = state.floating;
+      cel.ctx.drawImage(f.canvas, Math.round(f.x), Math.round(f.y));
+      state.floating = null;
+      pointer.floating = false;
+      state.selection = { x: Math.round(f.x), y: Math.round(f.y), w: f.w, h: f.h };
+      commit();
+      requestRender();
+      status('Moved selection');
+      return;
+    }
+    if (pointer.marquee) {
+      const s = state.selection;
+      pointer.marquee = null;
+      if (!s || s.w < 2 || s.h < 2) {
+        state.selection = null;
+      } else {
+        state.selection = {
+          x: Math.round(s.x), y: Math.round(s.y),
+          w: Math.round(s.w), h: Math.round(s.h),
+        };
+      }
+      drawOverlay();
+    }
+  }
+
+  function dropFloating() {
+    const p = state.project;
+    const cel = SF.activeCel(p);
+    if (state.floating && cel) {
+      cel.ctx.drawImage(state.floating.canvas, Math.round(state.floating.x), Math.round(state.floating.y));
+      commit();
+    }
+    state.floating = null;
+    pointer.floating = false;
+    state.selection = null;
+    requestRender();
+  }
+
+  function selectAll() {
+    const b = SF.contentBounds(SF.activeCel(state.project));
+    if (!b) { toast('Nothing to select on this layer', 'bad'); return; }
+    state.selection = b;
+    drawOverlay();
+  }
+
+  function clearSelection() {
+    if (state.floating) dropFloating();
+    state.selection = null;
+    drawOverlay();
+  }
+
+  /* ───────────────────────── tools & options UI ───────────────────────── */
+  function setTool(tool) {
+    if (state.floating && tool !== 'select') dropFloating();
+    state.tool = tool;
+    el.stage.dataset.tool = tool;
+    updateToolUI();
+  }
+
+  function updateToolUI() {
+    $$('.tool[data-tool]').forEach((b) => {
+      const on = b.dataset.tool === state.tool;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    $$('.opt-group[data-for]').forEach((g) => {
+      const list = g.dataset.for.split(' ');
+      g.hidden = !list.includes(state.tool);
+    });
+  }
+
+  $$('.tool[data-tool]').forEach((b) => {
+    b.addEventListener('click', () => setTool(b.dataset.tool));
+  });
+
+  $('#sizeRange').addEventListener('input', (e) => {
+    state.size = +e.target.value;
+    $('#sizeOut').textContent = state.size;
+  });
+  $('#opacityRange').addEventListener('input', (e) => {
+    state.opacity = +e.target.value / 100;
+    $('#opacityOut').textContent = e.target.value;
+  });
+  $('#stabRange').addEventListener('input', (e) => {
+    state.smoothing = +e.target.value;
+    $('#stabOut').textContent = e.target.value;
+  });
+  $('#tolRange').addEventListener('input', (e) => {
+    state.tolerance = +e.target.value;
+    $('#tolOut').textContent = e.target.value;
+  });
+  $('#fillGaps').addEventListener('change', (e) => { state.closeGaps = e.target.checked; });
+  $('#shapeFilled').addEventListener('change', (e) => { state.filled = e.target.checked; });
+
+  $('#primaryColor').addEventListener('input', (e) => setColor(e.target.value));
+  $('#colorMain').addEventListener('input', (e) => setColor(e.target.value));
+  $('#secondaryColor').addEventListener('input', (e) => {
+    state.altColor = e.target.value;
+    $('#colorAlt').value = e.target.value;
+  });
+  $('#colorAlt').addEventListener('input', (e) => {
+    state.altColor = e.target.value;
+    $('#secondaryColor').value = e.target.value;
+  });
+  $('#btnSwap').addEventListener('click', () => {
+    const a = state.color;
+    setColor(state.altColor);
+    state.altColor = a;
+    $('#secondaryColor').value = a;
+    $('#colorAlt').value = a;
+  });
+  $('#btnResetPalette').addEventListener('click', () => {
+    state.project.palette = SF.createProject().palette;
+    renderPalette();
+    toast('Palette reset');
+  });
+
+  /* ───────────────────────── onion controls ───────────────────────── */
+  $('#onionToggle').addEventListener('change', (e) => {
+    state.project.onion.on = e.target.checked;
+    renderOnion();
+    status('Onion skin ' + (e.target.checked ? 'on' : 'off'));
+  });
+  $('#onionBefore').addEventListener('input', (e) => {
+    state.project.onion.before = clamp(+e.target.value || 0, 0, 5);
+    renderOnion();
+  });
+  $('#onionAfter').addEventListener('input', (e) => {
+    state.project.onion.after = clamp(+e.target.value || 0, 0, 5);
+    renderOnion();
+  });
+  $('#onionOpacity').addEventListener('input', (e) => {
+    state.project.onion.opacity = +e.target.value / 100;
+    $('#onionOpacityOut').textContent = e.target.value;
+    renderOnion();
+  });
+
+  /* ───────────────────────── playback ───────────────────────── */
+  let playTimer = null;
+  function togglePlay() {
+    if (state.playing) stopPlay();
+    else startPlay();
+  }
+  function startPlay() {
+    const p = state.project;
+    state.playing = true;
+    $('#btnPlay').classList.add('is-playing');
+    $('#btnPlay').setAttribute('aria-label', 'Pause');
+    $('#btnPlay').title = 'Pause (Space)';
+    const delay = 1000 / Math.max(1, p.fps);
+    playTimer = setInterval(() => {
+      const proj = state.project;
+      if (proj.frame >= proj.frames - 1) {
+        if (state.loop) proj.frame = 0;
+        else { stopPlay(); return; }
+      } else {
+        proj.frame++;
+      }
+      state.selection = null;
+      renderCanvas();
+      updateTimelineCursor();
+    }, delay);
+  }
+  function stopPlay() {
+    state.playing = false;
+    clearInterval(playTimer);
+    playTimer = null;
+    $('#btnPlay').classList.remove('is-playing');
+    $('#btnPlay').setAttribute('aria-label', 'Play');
+    $('#btnPlay').title = 'Play / pause (Space)';
+    renderTimeline();
+  }
+  function updateTimelineCursor() {
+    const p = state.project;
+    $$('.tl-tick').forEach((t, i) => t.classList.toggle('current', i === p.frame));
+    $$('.tl-cell.current').forEach((c) => c.classList.remove('current'));
+    $$('.tl-row').forEach((row) => {
+      const cell = row.children[p.frame];
+      if (cell) cell.classList.add('current');
+    });
+    updatePlayhead();
+  }
+
+  $('#btnPlay').addEventListener('click', togglePlay);
+  $('#btnLoop').addEventListener('click', () => {
+    state.loop = !state.loop;
+    $('#btnLoop').setAttribute('aria-pressed', String(state.loop));
+    toast('Loop ' + (state.loop ? 'on' : 'off'));
+  });
+  $('#fpsInput').addEventListener('change', (e) => {
+    const v = clamp(parseInt(e.target.value, 10) || 12, 1, 60);
+    e.target.value = v;
+    state.project.fps = v;
+    if (state.playing) { stopPlay(); startPlay(); }
+  });
+
+  /* ───────────────────────── frame buttons ───────────────────────── */
+  $('#btnAddFrame').addEventListener('click', () => addFrame(true));
+  $('#btnDupFrame').addEventListener('click', duplicateFrame);
+  $('#btnCopyFrame').addEventListener('click', copyFrame);
+  $('#btnPasteFrame').addEventListener('click', pasteFrame);
+  $('#btnDelFrame').addEventListener('click', deleteFrame);
+  $('#btnClearFrame').addEventListener('click', clearFrame);
+  $('#btnMoveFrameLeft').addEventListener('click', () => moveFrame(-1));
+  $('#btnMoveFrameRight').addEventListener('click', () => moveFrame(1));
+  $('#btnFitTimeline').addEventListener('click', () => {
+    const avail = el.tlScroll.clientWidth - 8;
+    const p = state.project;
+    cellWidth = clamp(Math.floor(avail / Math.max(1, p.frames)), 14, 72);
+    renderTimeline();
+  });
+
+  $('#btnAddLayer').addEventListener('click', addLayer);
+  $('#btnDupLayer').addEventListener('click', duplicateLayer);
+  $('#btnDelLayer').addEventListener('click', deleteLayer);
+
+  $('#btnUndo').addEventListener('click', undoStep);
+  $('#btnRedo').addEventListener('click', redoStep);
+
+  /* ───────────────────────── zoom buttons ───────────────────────── */
+  $('#btnZoomIn').addEventListener('click', () => setZoom(state.zoom * 1.25));
+  $('#btnZoomOut').addEventListener('click', () => setZoom(state.zoom / 1.25));
+  $('#btnZoomFit').addEventListener('click', () => { state.pan = { x: 0, y: 0 }; fitStage(); });
+
+  /* ───────────────────────── keyboard ───────────────────────── */
+  const KEY_TOOLS = {
+    b: 'brush', n: 'pencil', e: 'eraser', f: 'fill', l: 'line',
+    r: 'rect', o: 'ellipse', v: 'select', i: 'eyedropper', h: 'pan',
+  };
+
+  window.addEventListener('keydown', (e) => {
+    const t = e.target;
+    const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+    if (typing) return;
+    const meta = e.metaKey || e.ctrlKey;
+
+    if (meta) {
+      switch (e.key.toLowerCase()) {
+        case 'z':
+          e.preventDefault();
+          e.shiftKey ? redoStep() : undoStep();
+          return;
+        case 's': e.preventDefault(); saveProject(); return;
+        case 'd': e.preventDefault(); duplicateFrame(); return;
+        case 'c': e.preventDefault(); copyFrame(); return;
+        case 'v': e.preventDefault(); pasteFrame(); return;
+        case 'a': e.preventDefault(); selectAll(); return;
+        case 'enter': e.preventDefault(); addFrame(true); return;
+        default: return;
+      }
+    }
+
+    switch (e.key) {
+      case ' ': e.preventDefault(); togglePlay(); return;
+      case 'ArrowLeft': e.preventDefault(); goToFrame(state.project.frame - 1); return;
+      case 'ArrowRight': e.preventDefault(); goToFrame(state.project.frame + 1); return;
+      case 'Home': e.preventDefault(); goToFrame(0); return;
+      case 'End': e.preventDefault(); goToFrame(state.project.frames - 1); return;
+      case 'Backspace':
+      case 'Delete': e.preventDefault(); deleteFrame(); return;
+      case 'Escape': clearSelection(); return;
+      case 'x': case 'X':
+        $('#btnSwap').click(); return;
+      case '[': state.size = clamp(state.size - 1, 1, 64); syncSize(); return;
+      case ']': state.size = clamp(state.size + 1, 1, 64); syncSize(); return;
+      case '+': case '=': setZoom(state.zoom * 1.2); return;
+      case '-': case '_': setZoom(state.zoom / 1.2); return;
+      case '0': state.pan = { x: 0, y: 0 }; fitStage(); return;
+      case 'k': $('#onionToggle').click(); return;
+      default: break;
+    }
+    const tool = KEY_TOOLS[e.key.toLowerCase()];
+    if (tool && !e.altKey) setTool(tool);
+  });
+
+  function syncSize() {
+    $('#sizeRange').value = state.size;
+    $('#sizeOut').textContent = state.size;
+  }
+
+  /* ───────────────────────── save / open / export ───────────────────────── */
+  function download(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  function safeName() {
+    return (state.project.name || 'starframe').trim().replace(/[^\w\- ]+/g, '').replace(/\s+/g, '-').toLowerCase() || 'starframe';
+  }
+
+  function saveProject() {
+    const data = SF.serialize(state.project);
+    download(new Blob([JSON.stringify(data)], { type: 'application/json' }), safeName() + '.starframe.json');
+    toast('Project saved');
+  }
+
+  $('#projectName').addEventListener('change', (e) => {
+    state.project.name = e.target.value.trim() || 'Untitled animation';
+    e.target.value = state.project.name;
+  });
+
+  $('#btnSave').addEventListener('click', saveProject);
+  $('#btnOpen').addEventListener('click', () => $('#fileInput').click());
+  $('#fileInput').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      if (data.app !== 'starframe') throw new Error('Not a Starframe file');
+      const project = await SF.deserialize(data);
+      state.project = project;
+      undo.reset(snapshot());
+      updateUndoButtons();
+      resizeCanvases(project);
+      syncProjectInputs();
+      renderPalette();
+      renderAll();
+      enterStudio();
+      toast('Opened ' + file.name, 'good');
+    } catch (err) {
+      toast('Could not open that file', 'bad');
+      console.warn(err);
+    }
+  });
+
+  $('#btnNew').addEventListener('click', () => {
+    confirmDialog('Start a new project?', 'You’ll go back to the start screen to set up a new canvas. Save this one first if you want to keep it.', 'Back to start', () => {
+      homeEls.fps.value = state.project.fps;
+      homeEls.width.value = state.project.width;
+      homeEls.height.value = state.project.height;
+      homeEls.name.value = 'Untitled animation';
+      markPreset('#fpsPresets', (c) => c.dataset.fps === homeEls.fps.value);
+      syncSizePresets();
+      showHome();
+    }, 'Cancel');
+  });
+
+  /* modal helper */
+  function confirmDialog(title, text, okLabel, onOk, cancelLabel = 'Cancel') {
+    el.modalTitle.textContent = title;
+    el.modalText.textContent = text;
+    el.modalActions.innerHTML = '';
+    const cancel = document.createElement('button');
+    cancel.className = 'btn btn-ghost';
+    cancel.textContent = cancelLabel;
+    cancel.addEventListener('click', closeModal);
+    const ok = document.createElement('button');
+    ok.className = 'btn btn-primary';
+    ok.textContent = okLabel;
+    ok.addEventListener('click', () => { closeModal(); onOk(); });
+    el.modalActions.append(cancel, ok);
+    el.modalBackdrop.hidden = false;
+    ok.focus();
+  }
+  function closeModal() { el.modalBackdrop.hidden = true; }
+  el.modalBackdrop.addEventListener('click', (e) => { if (e.target === el.modalBackdrop) closeModal(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !el.modalBackdrop.hidden) closeModal();
+  });
+
+  function withBackground(frames, bg) {
+    return frames.map((canvas) => {
+      if (!bg) return canvas;
+      const c = SF.util.makeCanvas(canvas.width, canvas.height);
+      const cx = c.getContext('2d', { willReadFrequently: true });
+      cx.fillStyle = bg;
+      cx.fillRect(0, 0, c.width, c.height);
+      cx.drawImage(canvas, 0, 0);
+      return c;
+    });
+  }
+
+  function exportPNG() {
+    const p = state.project;
+    const c = SF.renderFrame(p, p.frame, '#ffffff');
+    c.toBlob((b) => {
+      download(b, safeName() + '-frame' + (p.frame + 1) + '.png');
+      toast('PNG exported', 'good');
+    }, 'image/png');
+  }
+
+  function exportGIF() {
+    const p = state.project;
+    const frames = [];
+    for (let f = 0; f < p.frames; f++) frames.push(SF.renderFrame(p, f, '#ffffff'));
+    try {
+      const blob = SF.encodeGIF(frames, p.width, p.height, 1000 / Math.max(1, p.fps));
+      download(blob, safeName() + '.gif');
+      toast('GIF exported', 'good');
+    } catch (err) {
+      console.warn(err);
+      toast('GIF export failed', 'bad');
+    }
+  }
+
+  function exportVideo() {
+    const p = state.project;
+    const canvas = document.createElement('canvas');
+    canvas.width = p.width; canvas.height = p.height;
+    const cx = canvas.getContext('2d', { willReadFrequently: true });
+    if (typeof MediaRecorder === 'undefined') {
+      toast('Video export not supported here — use GIF', 'bad');
+      return;
+    }
+    const stream = canvas.captureStream(0);
+    const track = stream.getVideoTracks()[0];
+    let mime = 'video/webm;codecs=vp9';
+    if (!MediaRecorder.isTypeSupported(mime)) mime = 'video/webm;codecs=vp8';
+    if (!MediaRecorder.isTypeSupported(mime)) mime = 'video/webm';
+    if (!MediaRecorder.isTypeSupported(mime)) {
+      toast('Video export not supported here — use GIF', 'bad');
+      return;
+    }
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4_000_000 });
+    const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    rec.onstop = () => {
+      download(new Blob(chunks, { type: mime }), safeName() + '.webm');
+      toast('Video exported', 'good');
+    };
+    rec.start();
+    const delay = 1000 / Math.max(1, p.fps);
+    let f = 0;
+    const step = () => {
+      if (f >= p.frames) {
+        setTimeout(() => rec.stop(), Math.max(120, delay));
+        return;
+      }
+      cx.fillStyle = '#ffffff';
+      cx.fillRect(0, 0, p.width, p.height);
+      p.layers.forEach((layer) => {
+        if (!layer.visible) return;
+        cx.globalAlpha = layer.opacity;
+        cx.drawImage(layer.cels[f].canvas, 0, 0);
+      });
+      cx.globalAlpha = 1;
+      track.requestFrame();
+      f++;
+      setTimeout(step, delay);
+    };
+    step();
+  }
+
+  $('#btnExportPng').addEventListener('click', exportPNG);
+  $('#btnExportGif').addEventListener('click', exportGIF);
+  $('#btnExport').addEventListener('click', exportVideo);
+
+  /* ───────────────────────── home screen ───────────────────────── */
+  const homeEls = {
+    home: $('#home'),
+    app: $('#app'),
+    name: $('#newName'),
+    fps: $('#newFps'),
+    width: $('#newWidth'),
+    height: $('#newHeight'),
+    error: $('#createError'),
+    settings: $('#settingsOverlay'),
+  };
+
+  function showHome() {
+    if (state.playing) stopPlay();
+    homeEls.home.hidden = false;
+    homeEls.app.hidden = true;
+    setTimeout(() => { homeEls.name.focus(); homeEls.name.select(); }, 60);
+  }
+
+  function enterStudio() {
+    homeEls.home.hidden = true;
+    homeEls.app.hidden = false;
+    requestAnimationFrame(() => {
+      fitStage();
+      requestAnimationFrame(fitStage);
+    });
+  }
+
+  function syncProjectInputs() {
+    const p = state.project;
+    $('#projectName').value = p.name;
+    $('#fpsInput').value = p.fps;
+    $('#onionToggle').checked = p.onion.on;
+    $('#onionBefore').value = p.onion.before;
+    $('#onionAfter').value = p.onion.after;
+    $('#onionOpacity').value = Math.round(p.onion.opacity * 100);
+    $('#onionOpacityOut').textContent = Math.round(p.onion.opacity * 100);
+  }
+
+  /* Rebuild the canvas stack for a project of a given size. */
+  function resizeCanvases(p) {
+    [el.cvMain, el.cvBack, el.cvFront, el.cvOverlay].forEach((c) => {
+      c.width = p.width;
+      c.height = p.height;
+    });
+  }
+
+  function readInt(input, fallback) {
+    const v = parseInt(input.value, 10);
+    return Number.isFinite(v) ? v : fallback;
+  }
+
+  function showFormError(msg) {
+    homeEls.error.textContent = msg;
+    homeEls.error.hidden = false;
+  }
+  function hideFormError() {
+    homeEls.error.hidden = true;
+    homeEls.error.textContent = '';
+  }
+
+  function createFromForm() {
+    hideFormError();
+    const name = (homeEls.name.value || '').trim() || 'Untitled animation';
+    const fps = readInt(homeEls.fps, 12);
+    const w = readInt(homeEls.width, 1280);
+    const h = readInt(homeEls.height, 720);
+
+    if (fps < 1 || fps > 60) return showFormError('Frame rate must be between 1 and 60 fps.');
+    if (w < 64 || w > 4096 || h < 64 || h > 4096) {
+      return showFormError('Canvas size must be between 64 and 4096 pixels on each side.');
+    }
+
+    const p = SF.createProject({ name, fps, width: w, height: h });
+    state.project = p;
+    state.selection = null;
+    state.floating = null;
+    state.pan = { x: 0, y: 0 };
+    resizeCanvases(p);
+    syncProjectInputs();
+    renderPalette();
+    renderAll();
+    undo.reset(snapshot());
+    updateUndoButtons();
+    updatePasteButton();
+    enterStudio();
+    status('Ready — pick a tool and draw');
+    toast('Project created', 'good');
+  }
+
+  function openSettings() {
+    homeEls.settings.hidden = false;
+    $('#btnSettingsClose').focus();
+  }
+  function closeSettings() {
+    homeEls.settings.hidden = true;
+    $('#btnSettings').focus();
+  }
+
+  $('#btnCreate').addEventListener('click', createFromForm);
+  $('#btnOpenHome').addEventListener('click', () => $('#fileInput').click());
+  $('#btnSettings').addEventListener('click', openSettings);
+  $('#btnSettingsClose').addEventListener('click', closeSettings);
+  homeEls.settings.addEventListener('click', (e) => {
+    if (e.target === homeEls.settings) closeSettings();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !homeEls.settings.hidden) { closeSettings(); return; }
+    // Enter in the create form submits it
+    if (e.key === 'Enter' && !homeEls.home.hidden && homeEls.settings.hidden) {
+      const t = e.target;
+      if (t && t.tagName === 'INPUT' && t.closest('.create-card')) { e.preventDefault(); createFromForm(); }
+    }
+  });
+
+  // fps + canvas presets
+  function markPreset(group, match) {
+    $$(group + ' .chip').forEach((c) => c.classList.toggle('on', match(c)));
+  }
+  $$('#fpsPresets .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      homeEls.fps.value = chip.dataset.fps;
+      markPreset('#fpsPresets', (c) => c.dataset.fps === chip.dataset.fps);
+    });
+  });
+  $$('#sizePresets .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const [w, h] = chip.dataset.size.split('x');
+      homeEls.width.value = w;
+      homeEls.height.value = h;
+      markPreset('#sizePresets', (c) => c.dataset.size === chip.dataset.size);
+    });
+  });
+  homeEls.fps.addEventListener('input', () => { hideFormError(); markPreset('#fpsPresets', (c) => c.dataset.fps === homeEls.fps.value); });
+  const syncSizePresets = () => markPreset('#sizePresets',
+    (c) => c.dataset.size === homeEls.width.value + 'x' + homeEls.height.value);
+  homeEls.width.addEventListener('input', hideFormError);
+  homeEls.height.addEventListener('input', hideFormError);
+  homeEls.width.addEventListener('input', syncSizePresets);
+  homeEls.height.addEventListener('input', syncSizePresets);
+
+  /* ───────────────────────── boot ───────────────────────── */
+  function boot() {
+    const p = state.project;
+    resizeCanvases(p);
+    el.stage.dataset.tool = state.tool;
+
+    syncProjectInputs();
+    $('#primaryColor').value = state.color;
+    $('#colorMain').value = state.color;
+    $('#secondaryColor').value = state.altColor;
+    $('#colorAlt').value = state.altColor;
+
+    renderPalette();
+    renderAll();
+    updatePasteButton();
+    undo.reset(snapshot());
+    updateUndoButtons();
+    status('Ready — pick a tool and draw');
+
+    let rt = null;
+    new ResizeObserver(() => {
+      clearTimeout(rt);
+      rt = setTimeout(() => { if (!homeEls.app.hidden) fitStage(); }, 80);
+    }).observe(el.stageWrap);
+
+    // the studio stays hidden until a project is created or opened
+    homeEls.app.hidden = true;
+    homeEls.home.hidden = false;
+    markPreset('#fpsPresets', (c) => c.dataset.fps === homeEls.fps.value);
+    syncSizePresets();
+
+    // debug hook used by the self-test
+    window.__starframe = {
+      state, el, renderAll, addFrame, duplicateFrame, copyFrame, pasteFrame, deleteFrame,
+      setTool, undoStep, redoStep, goToFrame, SF, commit,
+      createFromForm, showHome, enterStudio, fitStage,
+    };
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();

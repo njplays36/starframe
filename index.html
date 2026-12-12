@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starframe — 2D animation studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%2314161b'/%3E%3Cpath d='M12 3.4l2.2 4.9 5.35.56-4 3.6 1.12 5.26L12 15l-4.67 2.72 1.12-5.26-4-3.6 5.35-.56z' fill='%236c8cff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ───────────────────────── home screen ───────────────────────── -->
+<div class="home" id="home">
+  <header class="home-bar">
+    <div class="home-brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 1.9l2.95 6.55 7.15.75-5.35 4.8 1.5 7.03L12 17.35l-6.25 3.68 1.5-7.03L1.9 9.2l7.15-.75z"/>
+      </svg>
+      <span class="home-brand-name">Starframe</span>
+    </div>
+    <div class="home-bar-spacer"></div>
+    <button class="icon-btn" id="btnSettings" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>
+    </button>
+  </header>
+
+  <main class="home-main">
+    <section class="home-intro">
+      <p class="eyebrow">2D animation studio</p>
+      <h1>Start something<br>worth animating.</h1>
+      <p class="lede">Set up your canvas, then draw frame by frame — onion skin, layers, and a timeline are waiting in the studio.</p>
+      <ul class="home-points">
+        <li><span class="dot"></span>Frame-by-frame drawing with onion skin</li>
+        <li><span class="dot"></span>Layers, copy &amp; paste frames, playback</li>
+        <li><span class="dot"></span>Export as GIF, PNG or video</li>
+      </ul>
+    </section>
+
+    <section class="card create-card" aria-labelledby="createTitle">
+      <h2 id="createTitle">Create project</h2>
+
+      <div class="field-block">
+        <label class="lbl" for="newName">Project name</label>
+        <input id="newName" class="text-input" type="text" value="Untitled animation" spellcheck="false" autocomplete="off" maxlength="60">
+      </div>
+
+      <div class="field-block">
+        <label class="lbl" for="newFps">Frame rate</label>
+        <div class="input-suffix">
+          <input id="newFps" type="number" min="1" max="60" step="1" value="12" inputmode="numeric">
+          <span>fps</span>
+        </div>
+        <div class="presets" id="fpsPresets" role="group" aria-label="Frame rate presets">
+          <button type="button" class="chip" data-fps="8">8</button>
+          <button type="button" class="chip" data-fps="12">12</button>
+          <button type="button" class="chip" data-fps="24">24</button>
+          <button type="button" class="chip" data-fps="30">30</button>
+        </div>
+      </div>
+
+      <div class="field-block">
+        <label class="lbl" for="newWidth">Canvas size</label>
+        <div class="size-row">
+          <div class="input-suffix"><input id="newWidth" type="number" min="64" max="4096" step="1" value="1280" inputmode="numeric"><span>W</span></div>
+          <span class="times" aria-hidden="true">×</span>
+          <div class="input-suffix"><input id="newHeight" type="number" min="64" max="4096" step="1" value="720" inputmode="numeric"><span>H</span></div>
+        </div>
+        <div class="presets" id="sizePresets" role="group" aria-label="Canvas presets">
+          <button type="button" class="chip" data-size="1280x720">16:9 · 1280×720</button>
+          <button type="button" class="chip" data-size="1080x1080">Square · 1080</button>
+          <button type="button" class="chip" data-size="1080x1920">Vertical · 1080×1920</button>
+        </div>
+      </div>
+
+      <p class="form-error" id="createError" role="alert" hidden></p>
+
+      <div class="create-actions">
+        <button class="btn btn-primary btn-lg" id="btnCreate">Create project</button>
+        <button class="btn btn-ghost btn-lg" id="btnOpenHome" title="Open a saved .starframe file">Open a file</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- settings panel (empty for now) -->
+<div class="settings-overlay" id="settingsOverlay" hidden>
+  <aside class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <header class="settings-head">
+      <h2 id="settingsTitle">Settings</h2>
+      <button class="icon-btn" id="btnSettingsClose" title="Close settings" aria-label="Close settings">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <div class="settings-body"></div>
+  </aside>
+</div>
+
+<div class="app" id="app" hidden>
+
+  <!-- ───────────────────────── top bar ───────────────────────── -->
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 1.9l2.95 6.55 7.15.75-5.35 4.8 1.5 7.03L12 17.35l-6.25 3.68 1.5-7.03L1.9 9.2l7.15-.75z"/>
+      </svg>
+      <div class="brand-text">
+        <span class="brand-name">Starframe</span>
+        <span class="brand-sub">2D animation studio</span>
+      </div>
+    </div>
+
+    <div class="topbar-group">
+      <label class="field-inline name-field" title="Name this project">
+        <span class="sr-only">Project name</span>
+        <input id="projectName" class="name-input" value="Untitled animation" spellcheck="false" autocomplete="off">
+      </label>
+    </div>
+
+    <div class="topbar-group file-group">
+      <button class="btn btn-ghost" id="btnNew" title="New project (clears the canvas)">New</button>
+      <button class="btn btn-ghost" id="btnOpen" title="Open a Starframe file (.starframe.json)">Open</button>
+      <button class="btn btn-ghost" id="btnSave" title="Save project file to disk (⌘S)">Save</button>
+      <input type="file" id="fileInput" accept=".json,.starframe,application/json" hidden>
+    </div>
+
+    <div class="topbar-spacer"></div>
+
+    <div class="topbar-group edit-group">
+      <button class="icon-btn" id="btnUndo" title="Undo (⌘Z)" aria-label="Undo">
+        <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+      </button>
+      <button class="icon-btn" id="btnRedo" title="Redo (⇧⌘Z)" aria-label="Redo">
+        <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+      </button>
+    </div>
+
+    <div class="topbar-group transport">
+      <button class="icon-btn" id="btnFirst" title="Go to first frame (Home)" aria-label="First frame">
+        <svg viewBox="0 0 24 24"><path d="M6 5v14"/><path d="M19 5l-9 7 9 7z"/></svg>
+      </button>
+      <button class="icon-btn" id="btnPrev" title="Previous frame (←)" aria-label="Previous frame">
+        <svg viewBox="0 0 24 24"><path d="M15 5l-9 7 9 7z"/></svg>
+      </button>
+      <button class="icon-btn play" id="btnPlay" title="Play / pause (Space)" aria-label="Play">
+        <svg viewBox="0 0 24 24" class="ico-play"><path d="M7 4.5l12 7.5-12 7.5z"/></svg>
+        <svg viewBox="0 0 24 24" class="ico-pause"><path d="M8 5h3v14H8zM13 5h3v14h-3z"/></svg>
+      </button>
+      <button class="icon-btn" id="btnNext" title="Next frame (→)" aria-label="Next frame">
+        <svg viewBox="0 0 24 24"><path d="M9 5l9 7-9 7z"/></svg>
+      </button>
+      <button class="icon-btn" id="btnLast" title="Go to last frame (End)" aria-label="Last frame">
+        <svg viewBox="0 0 24 24"><path d="M18 5v14"/><path d="M5 5l9 7-9 7z"/></svg>
+      </button>
+      <button class="icon-btn" id="btnLoop" title="Loop playback" aria-label="Loop playback" aria-pressed="true">
+        <svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+      </button>
+      <label class="field-inline fps" title="Playback frame rate">
+        <span>FPS</span>
+        <input id="fpsInput" type="number" min="1" max="60" step="1" value="12">
+      </label>
+    </div>
+
+    <div class="topbar-group export-group">
+      <button class="btn btn-ghost" id="btnExportPng" title="Export the current frame as PNG">PNG</button>
+      <button class="btn btn-ghost" id="btnExportGif" title="Export the animation as an animated GIF">GIF</button>
+      <button class="btn btn-primary" id="btnExport" title="Export the animation (WebM video)">Export</button>
+    </div>
+  </header>
+
+  <!-- ───────────────────────── workspace ───────────────────────── -->
+  <div class="workspace">
+
+    <!-- tool rail -->
+    <nav class="rail" id="toolRail" aria-label="Tools">
+      <button class="tool" data-tool="brush" title="Brush (B)" aria-label="Brush">
+        <svg viewBox="0 0 24 24"><path d="M21 3.2c-1.6-.9-8.9 4.6-11.4 7.1l3.2 3.2C15.3 11 21.9 4.8 21 3.2z"/><path d="M8.9 11.1c-1.5-.3-2.6.4-3.1 1.4-.5.9-.5 2-.9 2.9-.3.6-.7 1.1-1.2 1.5 1 .8 2.3 1.2 3.6 1 1.8-.3 3.1-1.8 3-3.6z"/></svg>
+      </button>
+      <button class="tool" data-tool="pencil" title="Pencil — hard 1px line (N)" aria-label="Pencil">
+        <svg viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/></svg>
+      </button>
+      <button class="tool" data-tool="eraser" title="Eraser (E)" aria-label="Eraser">
+        <svg viewBox="0 0 24 24"><path d="M8 20H4l-1-4 9-9 6 6-6 7z"/><path d="M13 8l6 6"/></svg>
+      </button>
+      <button class="tool" data-tool="fill" title="Fill — paint bucket (F)" aria-label="Fill">
+        <svg viewBox="0 0 24 24"><path d="M5 11l6-6 7 7-6 6a2 2 0 0 1-3 0l-4-4a2 2 0 0 1 0-3z"/><path d="M9 5L7 3"/><path d="M20 15c1 1.4 1.6 2.3 1.6 3.1a1.6 1.6 0 1 1-3.2 0c0-.8.6-1.7 1.6-3.1z"/></svg>
+      </button>
+      <button class="tool" data-tool="line" title="Line (L)" aria-label="Line">
+        <svg viewBox="0 0 24 24"><path d="M4 20L20 4"/></svg>
+      </button>
+      <button class="tool" data-tool="rect" title="Rectangle (R)" aria-label="Rectangle">
+        <svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1.5"/></svg>
+      </button>
+      <button class="tool" data-tool="ellipse" title="Ellipse (O)" aria-label="Ellipse">
+        <svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="6.5"/></svg>
+      </button>
+      <button class="tool" data-tool="select" title="Move / select (V)" aria-label="Move">
+        <svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z"/></svg>
+      </button>
+      <button class="tool" data-tool="eyedropper" title="Pick colour (I)" aria-label="Eyedropper">
+        <svg viewBox="0 0 24 24"><path d="M17.6 3.1a2.6 2.6 0 0 1 3.7 0l.6.6a2.6 2.6 0 0 1 0 3.7l-2 2-4.3-4.3z"/><path d="M14.7 6l3.3 3.3"/><path d="M15.5 8.5L7.2 16.8 4 20l.7-4.4 8.3-8.3z"/><path d="M5.6 14.4l4 4"/></svg>
+      </button>
+      <div class="rail-sep"></div>
+      <button class="tool" data-tool="pan" title="Pan the canvas (H or hold Space)" aria-label="Pan">
+        <svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>
+      </button>
+      <div class="rail-spacer"></div>
+      <button class="tool" id="btnSwap" title="Swap primary / secondary colour (X)" aria-label="Swap colours">
+        <svg viewBox="0 0 24 24"><path d="M7 7h9l-3-3M17 17H8l3 3"/></svg>
+      </button>
+    </nav>
+
+    <!-- tool options bar -->
+    <div class="options" id="options">
+      <div class="opt-group" data-for="brush pencil eraser line rect ellipse">
+        <label class="opt">
+          <span>Size</span>
+          <input type="range" id="sizeRange" min="1" max="64" value="6">
+          <output id="sizeOut">6</output>
+        </label>
+      </div>
+      <div class="opt-group" data-for="brush line rect ellipse fill">
+        <label class="opt">
+          <span>Opacity</span>
+          <input type="range" id="opacityRange" min="5" max="100" value="100">
+          <output id="opacityOut">100</output>
+        </label>
+      </div>
+      <div class="opt-group" data-for="brush pencil">
+        <label class="opt">
+          <span>Stabilise</span>
+          <input type="range" id="stabRange" min="0" max="10" value="3">
+          <output id="stabOut">3</output>
+        </label>
+      </div>
+      <div class="opt-group" data-for="fill">
+        <label class="opt">
+          <span>Tolerance</span>
+          <input type="range" id="tolRange" min="0" max="120" value="32">
+          <output id="tolOut">32</output>
+        </label>
+        <label class="check"><input type="checkbox" id="fillGaps" checked> Close gaps</label>
+      </div>
+      <div class="opt-group" data-for="line rect ellipse">
+        <label class="check"><input type="checkbox" id="shapeFilled"> Filled</label>
+      </div>
+      <div class="opt-group" data-for="select">
+        <button class="btn btn-ghost btn-sm" id="btnNudge">Select all</button>
+        <button class="btn btn-ghost btn-sm" id="btnClearSel">Deselect</button>
+        <span class="opt-hint">Drag to move. ⌥-drag copies.</span>
+      </div>
+      <div class="options-spacer"></div>
+      <div class="opt-group color-group">
+        <div class="swatches" id="swatches" aria-label="Recent colours"></div>
+        <label class="opt">
+          <span>Colour</span>
+          <input type="color" id="colorMain" value="#ffffff" aria-label="Primary colour">
+        </label>
+        <label class="opt">
+          <span>Alt</span>
+          <input type="color" id="colorAlt" value="#14161b" aria-label="Secondary colour">
+        </label>
+      </div>
+    </div>
+
+    <!-- canvas stage -->
+    <main class="stage-wrap" id="stageWrap">
+      <div class="stage" id="stage">
+        <div class="canvas-stack" id="canvasStack">
+          <canvas id="cvBack" class="layer-canvas"></canvas>
+          <canvas id="cvMain" class="layer-canvas main"></canvas>
+          <canvas id="cvFront" class="layer-canvas"></canvas>
+          <canvas id="cvOverlay" class="layer-canvas overlay"></canvas>
+        </div>
+        <div class="stage-badge" id="stageBadge">1280 × 720</div>
+      </div>
+    </main>
+
+    <!-- right panels -->
+    <aside class="panels" id="panels">
+      <section class="panel">
+        <header class="panel-head">
+          <h2>Colour</h2>
+          <button class="btn btn-ghost btn-sm" id="btnResetPalette" title="Reset palette to defaults">Reset</button>
+        </header>
+        <div class="panel-body">
+          <div class="palette" id="palette" aria-label="Palette"></div>
+          <div class="color-rows">
+            <label class="field">
+              <span>Primary</span>
+              <input type="color" id="primaryColor" value="#ffffff">
+            </label>
+            <label class="field">
+              <span>Secondary</span>
+              <input type="color" id="secondaryColor" value="#14161b">
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <header class="panel-head">
+          <h2>Onion skin</h2>
+          <label class="switch" title="Show onion skin">
+            <input type="checkbox" id="onionToggle">
+            <span class="switch-track"><span class="switch-dot"></span></span>
+            <span class="sr-only">Enable onion skin</span>
+          </label>
+        </header>
+        <div class="panel-body onion-body">
+          <label class="field row">
+            <span>Before</span>
+            <input type="number" id="onionBefore" min="0" max="5" value="2">
+          </label>
+          <label class="field row">
+            <span>After</span>
+            <input type="number" id="onionAfter" min="0" max="5" value="1">
+          </label>
+          <label class="field row">
+            <span>Opacity</span>
+            <input type="range" id="onionOpacity" min="5" max="80" value="30">
+            <output id="onionOpacityOut">30</output>
+          </label>
+          <div class="onion-legend">
+            <span class="legend-prev">Previous</span>
+            <span class="legend-next">Next</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel grow">
+        <header class="panel-head">
+          <h2>Layers</h2>
+          <div class="panel-actions">
+            <button class="icon-btn sm" id="btnAddLayer" title="Add layer" aria-label="Add layer">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <button class="icon-btn sm" id="btnDupLayer" title="Duplicate layer" aria-label="Duplicate layer">
+              <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+            </button>
+            <button class="icon-btn sm danger" id="btnDelLayer" title="Delete layer" aria-label="Delete layer">
+              <svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>
+            </button>
+          </div>
+        </header>
+        <div class="layer-list" id="layerList"></div>
+      </section>
+    </aside>
+
+    <!-- timeline -->
+    <section class="timeline" id="timeline">
+      <header class="timeline-head">
+        <div class="tl-title">
+          <h2>Timeline</h2>
+          <span class="tl-count" id="frameCount">1 frame</span>
+        </div>
+        <div class="tl-actions">
+          <button class="btn btn-ghost btn-sm" id="btnAddFrame" title="Add blank frame after current (⌘⏎)">+ Frame</button>
+          <button class="btn btn-ghost btn-sm" id="btnDupFrame" title="Duplicate current frame (⌘D)">Duplicate</button>
+          <button class="btn btn-ghost btn-sm" id="btnCopyFrame" title="Copy current frame (⌘C)">Copy</button>
+          <button class="btn btn-ghost btn-sm" id="btnPasteFrame" title="Paste frame after current (⌘V)">Paste</button>
+          <button class="btn btn-ghost btn-sm" id="btnClearFrame" title="Clear the current drawing on this layer">Clear</button>
+          <button class="btn btn-ghost btn-sm danger" id="btnDelFrame" title="Delete current frame (⌫)">Delete</button>
+        </div>
+        <div class="tl-actions right">
+          <button class="icon-btn sm" id="btnMoveFrameLeft" title="Move frame earlier" aria-label="Move frame earlier">
+            <svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg>
+          </button>
+          <button class="icon-btn sm" id="btnMoveFrameRight" title="Move frame later" aria-label="Move frame later">
+            <svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg>
+          </button>
+          <button class="btn btn-ghost btn-sm" id="btnFitTimeline" title="Fit all frames in view">Fit</button>
+        </div>
+      </header>
+      <div class="timeline-body">
+        <div class="tl-gutter">
+          <div class="tl-gutter-head">Layer</div>
+          <div class="tl-gutter-rows" id="tlGutter"></div>
+        </div>
+        <div class="tl-scroll" id="tlScroll">
+          <div class="tl-ruler" id="tlRuler"></div>
+          <div class="tl-rows" id="tlRows"></div>
+          <div class="tl-playhead" id="tlPlayhead" aria-hidden="true"></div>
+        </div>
+      </div>
+      <footer class="timeline-foot">
+        <div class="status" id="status">Ready</div>
+        <div class="status-meta">
+          <span id="zoomLabel">100%</span>
+          <button class="icon-btn sm" id="btnZoomOut" title="Zoom out (-)" aria-label="Zoom out">
+            <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+          </button>
+          <button class="icon-btn sm" id="btnZoomIn" title="Zoom in (+)" aria-label="Zoom in">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+          <button class="btn btn-ghost btn-sm" id="btnZoomFit" title="Fit canvas to window (0)">Fit</button>
+        </div>
+      </footer>
+    </section>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+
+<div class="modal-backdrop" id="modalBackdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <h2 id="modalTitle">Export</h2>
+    <p id="modalText" class="modal-text"></p>
+    <div class="modal-actions" id="modalActions"></div>
+  </div>
+</div>
+
+<script src="engine.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>
