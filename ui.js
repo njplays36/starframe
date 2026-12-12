@@ -207,6 +207,7 @@
   function commit() {
     undo.push(snapshot());
     updateUndoButtons();
+    autosaveSoon();
   }
   function undoStep() {
     const s = undo.undo();
@@ -639,7 +640,7 @@
 
       case 'fill': {
         const cel = SF.activeCel(p);
-        const color = e.button === 2 ? state.altColor : state.color;
+        const color = e.button === 2 && settings.rightAlt ? state.altColor : state.color;
         const changed = SF.floodFill(cel, pt.x, pt.y, color, {
           tolerance: state.tolerance, closeGaps: state.closeGaps,
         });
@@ -656,7 +657,7 @@
       case 'brush':
       case 'pencil': {
         const cel = SF.activeCel(p);
-        const color = e.button === 2 ? state.altColor : state.color;
+        const color = e.button === 2 && settings.rightAlt ? state.altColor : state.color;
         const size = state.tool === 'pencil' ? Math.max(1, state.size * 0.25) : state.size;
         const opts = brushOpts(color, size, state.opacity);
         const smooth = state.tool === 'brush' ? state.smoothing : 0;
@@ -676,7 +677,7 @@
       case 'rect':
       case 'ellipse': {
         const cel = SF.activeCel(p);
-        const color = e.button === 2 ? state.altColor : state.color;
+        const color = e.button === 2 && settings.rightAlt ? state.altColor : state.color;
         pointer.opts = brushOpts(color, state.size, state.opacity);
         pointer.base = SF.util.makeCanvas(p.width, p.height);
         pointer.base.getContext('2d').drawImage(cel.canvas, 0, 0);
@@ -1132,6 +1133,409 @@
     $('#sizeOut').textContent = state.size;
   }
 
+  /* ───────────────────────── project library ───────────────────────── */
+  /* Projects live in IndexedDB (no 5 MB localStorage ceiling, so the
+     artwork itself is stored). A tiny index in localStorage lets the
+     home screen paint the cards before the database opens. */
+  const LIB_DB = 'starframe';
+  const LIB_STORE = 'projects';
+  const LIB_INDEX_KEY = 'starframe.projects.index.v1';
+  const current = { id: null, savedAt: 0, dirty: false };
+  let libDb = null;
+  let libIndex = readIndex();
+  let sortMode = 'recent';   // 'recent' | 'name' | 'oldest'
+  let searchTerm = '';
+
+  function readIndex() {
+    try { return JSON.parse(localStorage.getItem(LIB_INDEX_KEY)) || []; } catch (err) { return []; }
+  }
+  function writeIndex() {
+    try { localStorage.setItem(LIB_INDEX_KEY, JSON.stringify(libIndex)); } catch (err) { /* ignore */ }
+  }
+  function upsertIndex(entry) {
+    const i = libIndex.findIndex((e) => e.id === entry.id);
+    if (i >= 0) libIndex[i] = entry; else libIndex.push(entry);
+    libIndex.sort((a, b) => b.savedAt - a.savedAt);
+    writeIndex();
+  }
+  function dropIndex(id) {
+    libIndex = libIndex.filter((e) => e.id !== id);
+    writeIndex();
+  }
+
+  function openLib() {
+    if (libDb) return Promise.resolve(libDb);
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) { reject(new Error('no indexedDB')); return; }
+      const req = indexedDB.open(LIB_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(LIB_STORE)) db.createObjectStore(LIB_STORE, { keyPath: 'id' });
+      };
+      req.onsuccess = () => { libDb = req.result; resolve(libDb); };
+      req.onerror = () => reject(req.error || new Error('indexedDB blocked'));
+    });
+  }
+  function libPut(record) {
+    return openLib().then((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction(LIB_STORE, 'readwrite');
+      tx.objectStore(LIB_STORE).put(record);
+      tx.oncomplete = () => resolve(record);
+      tx.onerror = () => reject(tx.error);
+    }));
+  }
+  function libGet(id) {
+    return openLib().then((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction(LIB_STORE, 'readonly');
+      const r = tx.objectStore(LIB_STORE).get(id);
+      r.onsuccess = () => resolve(r.result || null);
+      r.onerror = () => reject(r.error);
+    }));
+  }
+  function libDelete(id) {
+    return openLib().then((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction(LIB_STORE, 'readwrite');
+      tx.objectStore(LIB_STORE).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    }));
+  }
+
+  /* A 256 px thumbnail of frame 1, as a data URL. */
+  function makeThumb(p) {
+    const src = SF.renderFrame(p, p.frame, null);
+    const scale = Math.min(1, 256 / Math.max(p.width, p.height));
+    const t = SF.util.makeCanvas(Math.max(1, Math.round(p.width * scale)), Math.max(1, Math.round(p.height * scale)));
+    const cx = t.getContext('2d');
+    cx.imageSmoothingQuality = 'high';
+    cx.drawImage(src, 0, 0, t.width, t.height);
+    try { return t.toDataURL('image/png'); } catch (err) { return ''; }
+  }
+
+  function setDirty(on) {
+    current.dirty = !!on;
+  }
+
+  /* Write the current project to the library. */
+  function saveCurrent(reason) {
+    const p = state.project;
+    if (!current.id) current.id = SF.util.uid('p');
+    const record = {
+      id: current.id,
+      savedAt: Date.now(),
+      createdAt: current.createdAt || Date.now(),
+      name: p.name,
+      width: p.width,
+      height: p.height,
+      fps: p.fps,
+      frames: p.frames,
+      layers: p.layers.length,
+      thumb: makeThumb(p),
+      data: SF.serialize(p),
+    };
+    return libPut(record).then(() => {
+      current.createdAt = record.createdAt;
+      current.savedAt = record.savedAt;
+      setDirty(false);
+      upsertIndex({ id: record.id, name: record.name, savedAt: record.savedAt, createdAt: record.createdAt, width: record.width, height: record.height, fps: record.fps, frames: record.frames, thumb: record.thumb });
+      renderProjects();
+      if (reason) toast(reason, 'good');
+      return record;
+    }).catch((err) => {
+      console.warn('save failed', err);
+      toast('Could not save to this browser', 'bad');
+      throw err;
+    });
+  }
+
+  function autosave() {
+    if (!current.id || homeEls.app.hidden) return;
+    setDirty(true);
+    saveCurrent().catch(() => {});
+  }
+  function autosaveSoon() {
+    setDirty(true);
+    clearTimeout(autosaveSoon.t);
+    autosaveSoon.t = setTimeout(() => {
+      if (!current.id || homeEls.app.hidden) return;
+      saveCurrent().catch(() => {});
+    }, 2500);
+  }
+
+  /* ── loading bar ── */
+  const loaderEl = {
+    root: $('#loader'), label: $('#loaderLabel'), fill: $('#loaderFill'), pct: $('#loaderPct'),
+  };
+  let loaderTimer = null;
+  function loaderStart(label) {
+    loaderEl.label.textContent = label;
+    loaderEl.fill.style.width = '0%';
+    loaderEl.pct.textContent = '0%';
+    loaderEl.root.hidden = false;
+    let v = 0;
+    clearInterval(loaderTimer);
+    loaderTimer = setInterval(() => {
+      v = Math.min(90, v + Math.max(1, (90 - v) * 0.12));
+      setProgress(v);
+    }, 90);
+  }
+  function setProgress(pct) {
+    const v = Math.round(clamp(pct, 0, 100));
+    loaderEl.fill.style.width = v + '%';
+    loaderEl.pct.textContent = v + '%';
+  }
+  async function loaderRun(label, work) {
+    loaderStart(label);
+    await new Promise((r) => setTimeout(r, 40));   // let the bar paint before the work blocks
+    try {
+      const out = await work((pct) => setProgress(pct));
+      setProgress(100);
+      await new Promise((r) => setTimeout(r, 180));
+      return out;
+    } finally {
+      clearInterval(loaderTimer);
+      loaderEl.root.hidden = true;
+    }
+  }
+
+  /* ── opening a project from the library ── */
+  async function openFromLibrary(id) {
+    const entry = libIndex.find((e) => e.id === id);
+    const label = entry ? 'Opening “' + entry.name + '”' : 'Opening project';
+    await loaderRun(label, async (report) => {
+      if (!homeEls.app.hidden && current.id) await saveCurrent().catch(() => {});
+      report(15);
+      const record = await libGet(id);
+      report(45);
+      if (!record) throw new Error('missing');
+      const project = await SF.deserialize(record.data);
+      report(80);
+      current.id = record.id;
+      current.createdAt = record.createdAt;
+      current.savedAt = record.savedAt;
+      setDirty(false);
+      installProject(project);
+      report(95);
+    });
+    toast('Opened ' + state.project.name, 'good');
+  }
+
+  function installProject(p) {
+    if (state.playing) stopPlay();
+    state.project = p;
+    state.selection = null;
+    state.floating = null;
+    state.pan = { x: 0, y: 0 };
+    resizeCanvases(p);
+    syncProjectInputs();
+    renderPalette();
+    renderAll();
+    undo.reset(snapshot());
+    updateUndoButtons();
+    updatePasteButton();
+    enterStudio();
+    if (settings.defaultZoom === '100') setZoom(1);
+  }
+
+  /* ── the projects grid ── */
+  function fmtWhen(ts) {
+    const d = new Date(ts);
+    const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    if (sameDay) return 'Today ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    const y = new Date(now); y.setDate(now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return 'Yesterday';
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+  }
+
+  function renderProjects() {
+    const grid = $('#projectGrid');
+    const empty = $('#projectsEmpty');
+    const title = $('#projectsTitle');
+    if (!grid) return;
+    const term = searchTerm.trim().toLowerCase();
+    let list = libIndex.slice();
+    if (term) list = list.filter((e) => (e.name || '').toLowerCase().includes(term));
+    if (sortMode === 'name') list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    else if (sortMode === 'oldest') list.sort((a, b) => (a.savedAt || 0) - (b.savedAt || 0));
+    else list.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+
+    title.dataset.count = libIndex.length ? '(' + libIndex.length + ')' : '';
+    grid.innerHTML = '';
+    empty.hidden = list.length > 0 || libIndex.length === 0;
+    grid.hidden = list.length === 0;
+    if (libIndex.length && !list.length) {
+      empty.hidden = false;
+      empty.querySelector('.empty-title').textContent = 'No matches';
+      empty.querySelector('.empty-text').textContent = 'No project name contains “' + searchTerm.trim() + '”.';
+    } else if (!libIndex.length) {
+      empty.querySelector('.empty-title').textContent = 'No projects yet';
+      empty.querySelector('.empty-text').textContent = 'Create one above and it will be saved here automatically — in the browser, and on this computer when you run the Starframe app.';
+    }
+
+    list.forEach((entry) => {
+      const li = document.createElement('li');
+      li.className = 'project-card';
+      li.dataset.id = entry.id;
+
+      const open = document.createElement('button');
+      open.className = 'project-open';
+      open.type = 'button';
+      open.title = 'Open ' + entry.name;
+      const thumb = document.createElement('div');
+      thumb.className = 'project-thumb';
+      if (entry.thumb) {
+        const img = document.createElement('img');
+        img.src = entry.thumb;
+        img.alt = '';
+        img.loading = 'lazy';
+        thumb.appendChild(img);
+      } else {
+        const s = document.createElement('span');
+        s.className = 'thumb-empty';
+        s.textContent = 'Empty';
+        thumb.appendChild(s);
+      }
+      const meta = document.createElement('div');
+      meta.className = 'project-meta';
+      const nm = document.createElement('span');
+      nm.className = 'project-name';
+      nm.textContent = entry.name || 'Untitled animation';
+      const sub = document.createElement('span');
+      sub.className = 'project-sub';
+      const frames = (entry.frames || 1) + (entry.frames === 1 ? ' frame' : ' frames');
+      sub.textContent = fmtWhen(entry.savedAt) + ' · ' + frames + ' · ' + (entry.width || 0) + '×' + (entry.height || 0);
+      meta.append(nm, sub);
+      open.append(thumb, meta);
+      open.addEventListener('click', () => {
+        openFromLibrary(entry.id).catch((err) => {
+          console.warn(err);
+          toast('Could not open that project', 'bad');
+        });
+      });
+
+      const more = document.createElement('button');
+      more.className = 'project-more';
+      more.type = 'button';
+      more.title = 'Project options';
+      more.setAttribute('aria-label', 'Options for ' + (entry.name || 'project'));
+      more.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="18.5" r="1.4"/></svg>';
+      more.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleProjectMenu(li, entry);
+      });
+
+      li.append(open, more);
+      grid.appendChild(li);
+    });
+  }
+
+  function toggleProjectMenu(card, entry) {
+    const openMenu = card.querySelector('.menu');
+    document.querySelectorAll('.menu').forEach((m) => m.remove());
+    if (openMenu) return;
+    const menu = document.createElement('div');
+    menu.className = 'menu';
+    menu.setAttribute('role', 'menu');
+    const add = (label, fn, danger) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      if (danger) b.className = 'danger';
+      b.addEventListener('click', (e) => { e.stopPropagation(); menu.remove(); fn(); });
+      menu.appendChild(b);
+    };
+    add('Rename', () => renameProject(entry));
+    add('Duplicate', () => duplicateProject(entry));
+    add('Download file', () => downloadProject(entry));
+    add('Delete', () => deleteProject(entry), true);
+    card.appendChild(menu);
+    const close = (ev) => {
+      if (menu.contains(ev.target)) return;
+      menu.remove();
+      document.removeEventListener('pointerdown', close, true);
+    };
+    setTimeout(() => document.addEventListener('pointerdown', close, true), 0);
+  }
+
+  async function renameProject(entry) {
+    const next = window.prompt('Rename project', entry.name || 'Untitled animation');
+    if (next == null) return;
+    const name = next.trim().slice(0, 60) || entry.name;
+    try {
+      const record = await libGet(entry.id);
+      if (record) {
+        record.name = name;
+        record.data.name = name;
+        await libPut(record);
+      }
+      const idx = libIndex.find((e) => e.id === entry.id);
+      if (idx) { idx.name = name; writeIndex(); }
+      if (current.id === entry.id) { state.project.name = name; $('#projectName').value = name; }
+      renderProjects();
+      toast('Renamed to “' + name + '”', 'good');
+    } catch (err) { console.warn(err); toast('Rename failed', 'bad'); }
+  }
+
+  async function duplicateProject(entry) {
+    try {
+      const record = await libGet(entry.id);
+      if (!record) throw new Error('missing');
+      const copy = Object.assign({}, record, {
+        id: SF.util.uid('p'),
+        name: (record.name || 'Untitled') + ' copy',
+        createdAt: Date.now(),
+        savedAt: Date.now(),
+      });
+      copy.data.name = copy.name;
+      await libPut(copy);
+      upsertIndex({ id: copy.id, name: copy.name, savedAt: copy.savedAt, createdAt: copy.createdAt, width: copy.width, height: copy.height, fps: copy.fps, frames: copy.frames, thumb: copy.thumb });
+      renderProjects();
+      toast('Duplicated', 'good');
+    } catch (err) { console.warn(err); toast('Could not duplicate', 'bad'); }
+  }
+
+  async function downloadProject(entry) {
+    try {
+      const record = await libGet(entry.id);
+      if (!record) throw new Error('missing');
+      const name = (record.name || 'starframe').trim().replace(/[^\w\- ]+/g, '').replace(/\s+/g, '-').toLowerCase() || 'starframe';
+      download(new Blob([JSON.stringify(record.data)], { type: 'application/json' }), name + '.starframe.json');
+      toast('Downloaded', 'good');
+    } catch (err) { console.warn(err); toast('Download failed', 'bad'); }
+  }
+
+  function deleteProject(entry) {
+    confirmDialog('Delete “' + (entry.name || 'project') + '”?', 'The project is removed from this list for good. Download a copy first if you might want it back.', 'Delete', async () => {
+      try {
+        await libDelete(entry.id);
+        dropIndex(entry.id);
+        if (current.id === entry.id) { current.id = null; setDirty(false); }
+        renderProjects();
+        toast('Project deleted');
+      } catch (err) { console.warn(err); toast('Could not delete', 'bad'); }
+    }, 'Keep it');
+  }
+
+  /* ── storage badge: browser vs. the desktop app ── */
+  function paintStorageBadge() {
+    const badge = $('#storeBadge');
+    const text = $('#storeText');
+    if (!badge) return;
+    const desktop = !!(window.starframeDesktop && window.starframeDesktop.isDesktop);
+    badge.classList.toggle('volatile', !desktop);
+    text.textContent = desktop ? 'Saved in the Starframe app' : 'Browser storage';
+    badge.title = desktop
+      ? 'Projects are saved on this computer by the Starframe app.'
+      : 'Projects are saved in this browser. Install the Starframe desktop app to keep them on this computer.';
+  }
+
+  /* Save everything before the tab goes away. */
+  window.addEventListener('pagehide', () => { if (current.id) saveCurrent().catch(() => {}); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && current.id) saveCurrent().catch(() => {});
+  });
+
   /* ───────────────────────── save / open / export ───────────────────────── */
   function download(blob, filename) {
     const url = URL.createObjectURL(blob);
@@ -1148,15 +1552,23 @@
     return (state.project.name || 'starframe').trim().replace(/[^\w\- ]+/g, '').replace(/\s+/g, '-').toLowerCase() || 'starframe';
   }
 
+  /* Save button: to the project library (and the file, when it was opened from one). */
   function saveProject() {
+    const wasNew = !current.savedAt;
+    saveCurrent(wasNew ? 'Saved to your projects' : 'Saved').catch(() => {});
+  }
+
+  /* Download a .starframe.json copy of the current project. */
+  function downloadProjectFile() {
     const data = SF.serialize(state.project);
     download(new Blob([JSON.stringify(data)], { type: 'application/json' }), safeName() + '.starframe.json');
-    toast('Project saved');
+    toast('File downloaded', 'good');
   }
 
   $('#projectName').addEventListener('change', (e) => {
     state.project.name = e.target.value.trim() || 'Untitled animation';
     e.target.value = state.project.name;
+    autosaveSoon();
   });
 
   $('#btnSave').addEventListener('click', saveProject);
@@ -1169,16 +1581,14 @@
       const text = await file.text();
       const data = JSON.parse(text);
       if (data.app !== 'starframe') throw new Error('Not a Starframe file');
-      const project = await SF.deserialize(data);
-      state.project = project;
-      undo.reset(snapshot());
-      updateUndoButtons();
-      resizeCanvases(project);
-      syncProjectInputs();
-      renderPalette();
-      renderAll();
-      enterStudio();
-      toast('Opened ' + file.name, 'good');
+      await loaderRun('Opening ' + file.name, async (report) => {
+        const proj = await SF.deserialize(data);
+        report(80);
+        current.id = SF.util.uid('p');
+        current.createdAt = Date.now();
+        installProject(proj);
+      });
+      saveCurrent('Opened ' + file.name).catch(() => {});
     } catch (err) {
       toast('Could not open that file', 'bad');
       console.warn(err);
@@ -1232,9 +1642,22 @@
     });
   }
 
+  /* Render one frame at the export scale, over the chosen background. */
+  function exportFrame(p, frame) {
+    const src = SF.renderFrame(p, frame, settings.exportBg || null);
+    const scale = settings.exportScale || 1;
+    if (scale === 1) return src;
+    const out = SF.util.makeCanvas(Math.round(p.width * scale), Math.round(p.height * scale));
+    const cx = out.getContext('2d', { willReadFrequently: true });
+    if (settings.exportBg) { cx.fillStyle = settings.exportBg; cx.fillRect(0, 0, out.width, out.height); }
+    cx.imageSmoothingQuality = 'high';
+    cx.drawImage(src, 0, 0, out.width, out.height);
+    return out;
+  }
+
   function exportPNG() {
     const p = state.project;
-    const c = SF.renderFrame(p, p.frame, '#ffffff');
+    const c = exportFrame(p, p.frame);
     c.toBlob((b) => {
       download(b, safeName() + '-frame' + (p.frame + 1) + '.png');
       toast('PNG exported', 'good');
@@ -1244,9 +1667,10 @@
   function exportGIF() {
     const p = state.project;
     const frames = [];
-    for (let f = 0; f < p.frames; f++) frames.push(SF.renderFrame(p, f, '#ffffff'));
+    for (let f = 0; f < p.frames; f++) frames.push(exportFrame(p, f));
     try {
-      const blob = SF.encodeGIF(frames, p.width, p.height, 1000 / Math.max(1, p.fps));
+      const first = frames[0];
+      const blob = SF.encodeGIF(frames, first.width, first.height, 1000 / Math.max(1, p.fps));
       download(blob, safeName() + '.gif');
       toast('GIF exported', 'good');
     } catch (err) {
@@ -1288,7 +1712,7 @@
         setTimeout(() => rec.stop(), Math.max(120, delay));
         return;
       }
-      cx.fillStyle = '#ffffff';
+      cx.fillStyle = settings.exportBg || '#ffffff';
       cx.fillRect(0, 0, p.width, p.height);
       p.layers.forEach((layer) => {
         if (!layer.visible) return;
@@ -1303,9 +1727,216 @@
     step();
   }
 
+  /* ───────────────────────── settings ───────────────────────── */
+  const SETTINGS_KEY = 'starframe.settings.v1';
+  const DEFAULT_SETTINGS = {
+    theme: 'dark',          // 'dark' | 'light'
+    reduceMotion: false,
+    smoothing: 3,
+    brushSize: 6,
+    tolerance: 32,
+    closeGaps: true,
+    rightAlt: true,         // right-drag paints with the secondary colour
+    checker: true,          // transparency checkerboard behind the canvas
+    autoFit: true,          // re-fit the canvas when the window resizes
+    defaultZoom: 'fit',     // 'fit' | '100'
+    onionDefault: true,     // new projects open with onion skin on
+    loop: true,
+    timelineCell: 42,
+    exportBg: '#ffffff',    // '' means transparent
+    exportScale: 1,
+  };
+
+  function loadSettings() {
+    const out = Object.assign({}, DEFAULT_SETTINGS);
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw);
+        Object.keys(DEFAULT_SETTINGS).forEach((k) => {
+          if (saved[k] !== undefined && typeof saved[k] === typeof DEFAULT_SETTINGS[k]) out[k] = saved[k];
+        });
+        // exportScale may come back as a string from the <select>
+        out.exportScale = Number(out.exportScale) || 1;
+      }
+    } catch (err) { /* first run or storage blocked: defaults */ }
+    return out;
+  }
+  function saveSettings() {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (err) { /* ignore */ }
+  }
+
+  const settings = loadSettings();
+
+  /* Apply everything in `settings` to the running app. */
+  function applySettings(opts = {}) {
+    document.documentElement.dataset.theme = settings.theme;
+    document.documentElement.classList.toggle('reduce-motion', !!settings.reduceMotion);
+    document.body.classList.toggle('no-checker', !settings.checker);
+    state.smoothing = settings.smoothing;
+    state.size = settings.brushSize;
+    state.tolerance = settings.tolerance;
+    state.closeGaps = settings.closeGaps;
+    state.loop = settings.loop;
+    cellWidth = settings.timelineCell;
+
+    // tool option bar mirrors the settings
+    $('#sizeRange').value = state.size;
+    $('#sizeOut').textContent = state.size;
+    $('#stabRange').value = state.smoothing;
+    $('#stabOut').textContent = state.smoothing;
+    $('#tolRange').value = state.tolerance;
+    $('#tolOut').textContent = state.tolerance;
+    $('#fillGaps').checked = state.closeGaps;
+    $('#btnLoop').setAttribute('aria-pressed', String(state.loop));
+
+    if (opts.timeline !== false) renderTimeline();
+    if (opts.canvas !== false) renderOnion();
+  }
+
+  function setSetting(key, value, opts) {
+    settings[key] = value;
+    saveSettings();
+    applySettings(opts);
+    syncSettingsUI();
+  }
+
+  /* Reflect stored settings into the settings panel controls. */
+  function syncSettingsUI() {
+    const set = (id, v) => { const n = document.getElementById(id); if (n) n.value = v; };
+    const out = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = v; };
+    const check = (id, v) => { const n = document.getElementById(id); if (n) n.checked = !!v; };
+    set('setSmoothing', settings.smoothing); out('setSmoothingOut', settings.smoothing);
+    set('setBrushSize', settings.brushSize); out('setBrushSizeOut', settings.brushSize);
+    set('setFillTolerance', settings.tolerance); out('setFillToleranceOut', settings.tolerance);
+    check('setCloseGaps', settings.closeGaps);
+    check('setRightAlt', settings.rightAlt);
+    check('setChecker', settings.checker);
+    check('setAutoFit', settings.autoFit);
+    check('setOnionDefault', settings.onionDefault);
+    check('setLoop', settings.loop);
+    check('setReduceMotion', settings.reduceMotion);
+    $$('#themeChoice .seg').forEach((b) => {
+      const on = b.dataset.theme === settings.theme;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    set('setTimelineCell', settings.timelineCell); out('setTimelineCellOut', settings.timelineCell);
+    set('setGifBg', settings.exportBg || '#ffffff');
+    set('setExportScale', String(settings.exportScale));
+    const clear = document.getElementById('setGifBgClear');
+    if (clear) {
+      const transparent = !settings.exportBg;
+      clear.classList.toggle('btn-primary', transparent);
+      clear.textContent = transparent ? 'Transparent ✓' : 'Transparent';
+    }
+  }
+
+  const SHORTCUTS = [
+    ['Brush', 'B'], ['Pencil', 'N'], ['Eraser', 'E'], ['Fill', 'F'],
+    ['Line', 'L'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Move', 'V'],
+    ['Eyedropper', 'I'], ['Pan', 'H'],
+    ['Play / pause', 'Space'], ['Previous / next frame', '← →'],
+    ['First / last frame', 'Home / End'],
+    ['Undo / redo', '⌘Z / ⇧⌘Z'],
+    ['Copy / paste frame', '⌘C / ⌘V'],
+    ['Duplicate frame', '⌘D'], ['New blank frame', '⌘⏎'],
+    ['Delete frame', '⌫'],
+    ['Toggle onion skin', 'K'],
+    ['Brush size', '[ ]'], ['Swap colours', 'X'],
+    ['Zoom in / out / fit', '+ − 0'],
+    ['Save project', '⌘S'],
+  ];
+
+  function buildShortcutList() {
+    const grid = document.getElementById('shortcutGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    SHORTCUTS.forEach(([name, keys]) => {
+      const n = document.createElement('span');
+      n.className = 'sc-name';
+      n.textContent = name;
+      const k = document.createElement('kbd');
+      k.textContent = keys;
+      grid.append(n, k);
+    });
+  }
+
+  /* Wire the settings panel controls (once). */
+  function wireSettingsPanel() {
+    const onRange = (id, outId, key, opts) => {
+      const n = document.getElementById(id);
+      if (!n) return;
+      n.addEventListener('input', (e) => {
+        document.getElementById(outId).textContent = e.target.value;
+        setSetting(key, Number(e.target.value), opts);
+      });
+    };
+    onRange('setSmoothing', 'setSmoothingOut', 'smoothing');
+    onRange('setBrushSize', 'setBrushSizeOut', 'brushSize');
+    onRange('setFillTolerance', 'setFillToleranceOut', 'tolerance');
+    onRange('setTimelineCell', 'setTimelineCellOut', 'timelineCell');
+
+    const onCheck = (id, key, opts) => {
+      const n = document.getElementById(id);
+      if (!n) return;
+      n.addEventListener('change', (e) => setSetting(key, e.target.checked, opts));
+    };
+    onCheck('setCloseGaps', 'closeGaps');
+    onCheck('setRightAlt', 'rightAlt');
+    onCheck('setChecker', 'checker');
+    onCheck('setAutoFit', 'autoFit');
+    onCheck('setOnionDefault', 'onionDefault');
+    onCheck('setLoop', 'loop');
+    onCheck('setReduceMotion', 'reduceMotion');
+
+    $$('#themeChoice .seg').forEach((b) => {
+      b.addEventListener('click', () => setSetting('theme', b.dataset.theme));
+    });
+
+    document.getElementById('setGifBg').addEventListener('input', (e) => setSetting('exportBg', e.target.value));
+    document.getElementById('setGifBgClear').addEventListener('click', () => {
+      setSetting('exportBg', settings.exportBg ? '' : '#ffffff');
+      toast(settings.exportBg ? 'Export background on' : 'Export background transparent');
+    });
+    document.getElementById('setExportScale').addEventListener('change', (e) => setSetting('exportScale', Number(e.target.value)));
+
+    document.getElementById('setZoomFit').addEventListener('click', () => {
+      setSetting('defaultZoom', 'fit');
+      state.pan = { x: 0, y: 0 };
+      fitStage();
+      toast('Default zoom: fit');
+    });
+    document.getElementById('setZoom100').addEventListener('click', () => {
+      setSetting('defaultZoom', '100');
+      setZoom(1);
+      toast('Default zoom: 100%');
+    });
+
+    document.getElementById('btnResetSettings').addEventListener('click', () => {
+      confirmDialog('Reset settings?', 'Drawing, canvas, playback and export options go back to their defaults. Your projects are not affected.', 'Reset', () => {
+        Object.assign(settings, DEFAULT_SETTINGS);
+        saveSettings();
+        applySettings();
+        syncSettingsUI();
+        toast('Settings reset', 'good');
+      });
+    });
+
+    buildShortcutList();
+  }
+
   $('#btnExportPng').addEventListener('click', exportPNG);
   $('#btnExportGif').addEventListener('click', exportGIF);
   $('#btnExport').addEventListener('click', exportVideo);
+
+  /* ⌘, / Ctrl+, opens the settings panel from anywhere. */
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      e.preventDefault();
+      if (homeEls.settings.hidden) openSettings(); else closeSettings();
+    }
+  });
 
   /* ───────────────────────── home screen ───────────────────────── */
   const homeEls = {
@@ -1323,6 +1954,8 @@
     if (state.playing) stopPlay();
     homeEls.home.hidden = false;
     homeEls.app.hidden = true;
+    document.querySelectorAll('.menu').forEach((m) => m.remove());
+    renderProjects();
     setTimeout(() => { homeEls.name.focus(); homeEls.name.select(); }, 60);
   }
 
@@ -1381,23 +2014,17 @@
     }
 
     const p = SF.createProject({ name, fps, width: w, height: h });
-    state.project = p;
-    state.selection = null;
-    state.floating = null;
-    state.pan = { x: 0, y: 0 };
-    resizeCanvases(p);
-    syncProjectInputs();
-    renderPalette();
-    renderAll();
-    undo.reset(snapshot());
-    updateUndoButtons();
-    updatePasteButton();
-    enterStudio();
+    p.onion.on = settings.onionDefault;
+    current.id = SF.util.uid('p');
+    current.createdAt = Date.now();
+    current.savedAt = 0;
+    installProject(p);
     status('Ready — pick a tool and draw');
-    toast('Project created', 'good');
+    saveCurrent('Project created').catch(() => {});
   }
 
   function openSettings() {
+    syncSettingsUI();
     homeEls.settings.hidden = false;
     $('#btnSettingsClose').focus();
   }
@@ -1407,6 +2034,16 @@
   }
 
   $('#btnCreate').addEventListener('click', createFromForm);
+
+  // projects: search, sort
+  $('#projectSearch').addEventListener('input', (e) => { searchTerm = e.target.value; renderProjects(); });
+  const SORTS = ['recent', 'name', 'oldest'];
+  const SORT_LABEL = { recent: 'Last edited', name: 'Name', oldest: 'Oldest first' };
+  $('#btnProjectsSort').addEventListener('click', () => {
+    sortMode = SORTS[(SORTS.indexOf(sortMode) + 1) % SORTS.length];
+    $('#btnProjectsSort').textContent = SORT_LABEL[sortMode];
+    renderProjects();
+  });
   $('#btnOpenHome').addEventListener('click', () => $('#fileInput').click());
   $('#btnSettings').addEventListener('click', openSettings);
   $('#btnSettingsClose').addEventListener('click', closeSettings);
@@ -1461,6 +2098,13 @@
     $('#colorAlt').value = state.altColor;
 
     renderPalette();
+    paintStorageBadge();
+    renderProjects();
+    wireSettingsPanel();
+    applySettings({ timeline: true });
+    syncSettingsUI();
+    state.loop = settings.loop;
+    $('#btnLoop').setAttribute('aria-pressed', String(state.loop));
     renderAll();
     updatePasteButton();
     undo.reset(snapshot());
@@ -1470,7 +2114,7 @@
     let rt = null;
     new ResizeObserver(() => {
       clearTimeout(rt);
-      rt = setTimeout(() => { if (!homeEls.app.hidden) fitStage(); }, 80);
+      rt = setTimeout(() => { if (!homeEls.app.hidden && settings.autoFit) fitStage(); }, 80);
     }).observe(el.stageWrap);
 
     // the studio stays hidden until a project is created or opened
@@ -1484,6 +2128,8 @@
       state, el, renderAll, addFrame, duplicateFrame, copyFrame, pasteFrame, deleteFrame,
       setTool, undoStep, redoStep, goToFrame, SF, commit,
       createFromForm, showHome, enterStudio, fitStage,
+      settings, DEFAULT_SETTINGS, setSetting, applySettings, SETTINGS_KEY, exportFrame,
+      current, openFromLibrary, saveCurrent, renderProjects, loaderRun, getIndex: () => libIndex,
     };
   }
 

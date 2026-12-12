@@ -28,11 +28,15 @@ python3 -m http.server 8000
 
 **Start screen** — name the project, type a frame rate, set the canvas size (or pick 16:9, square, vertical). *Create project* drops you into the studio.
 
+**Your projects** — every project is saved automatically in this browser (IndexedDB, artwork included) and listed on the start screen with a thumbnail, frame count and last-edited time. Click a card to open it — a loading bar covers the rebuild so big projects do not stutter. Each card's ⋯ menu renames, duplicates, downloads a `.starframe.json` copy, or deletes. Search and sort are in the header. In the Starframe desktop app the same library is stored on this computer instead.
+
 **Drawing** — brush with a stabiliser, hard pencil, eraser, line, rectangle, ellipse, fill bucket (tolerance + close gaps), eyedropper, move/select, pan. Right-drag paints with the secondary colour. `[` `]` change brush size, `X` swaps colours, `Shift` constrains lines and shapes.
 
 **Animation** — frame-per-layer timeline with thumbnails, add / duplicate / copy / paste / delete / reorder frames, multiple layers (add, duplicate, delete, hide, rename), playback with loop and adjustable fps.
 
 **Onion skin** — previous frames in pink, next frames in green, with counts and opacity.
+
+**Settings** (gear, or `⌘,`) — light or dark theme, reduce motion, default brush size / line smoothing / fill tolerance, right-drag colour, transparency checkerboard, auto-fit on resize, default zoom, onion skin and loop defaults for new projects, timeline frame width, export background and scale, plus the full shortcut list. Everything is saved in the browser and applied on load; *Reset to defaults* puts it all back.
 
 **Also** — multi-step undo/redo, palette plus recent colours, save/open `.starframe.json` projects, export the current frame as PNG, the animation as an animated GIF, or as WebM video.
 
@@ -46,6 +50,7 @@ python3 -m http.server 8000
 | `⌘Z` / `⇧⌘Z` | undo / redo |
 | `⌘D` `⌘C` `⌘V` | duplicate / copy / paste frame |
 | `⌘S` | save project file |
+| `⌘,` | open / close settings |
 | `K` | toggle onion skin |
 | `+` `-` `0` | zoom in / out / fit |
 
