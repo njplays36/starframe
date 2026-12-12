@@ -25,6 +25,7 @@
     loop: true,
     clipboard: null,     // frame clipboard: { layers: [{name, visible, opacity, cel}] }
     selection: null,     // { x, y, w, h } in canvas space
+    lasso: [],           // freehand selection outline, canvas space
     floating: null,      // { canvas, w, h, x, y }
     recent: ['#ffffff', '#ff5c8a', '#6c8cff', '#ffe66d', '#4cc36a', '#14161b'],
   };
@@ -161,6 +162,16 @@
       ctxOverlay.lineWidth = 1.5 / state.zoom;
       ctxOverlay.strokeStyle = '#6c8cff';
       ctxOverlay.strokeRect(s.x, s.y, s.w, s.h);
+      ctxOverlay.setLineDash([]);
+    }
+    if (state.lasso && state.lasso.length > 2) {
+      ctxOverlay.beginPath();
+      state.lasso.forEach((q, i) => (i ? ctxOverlay.lineTo(q.x, q.y) : ctxOverlay.moveTo(q.x, q.y)));
+      ctxOverlay.closePath();
+      ctxOverlay.setLineDash([5 / state.zoom, 4 / state.zoom]);
+      ctxOverlay.lineWidth = 1.5 / state.zoom;
+      ctxOverlay.strokeStyle = '#6c8cff';
+      ctxOverlay.stroke();
       ctxOverlay.setLineDash([]);
     }
     ctxOverlay.restore();
@@ -550,6 +561,19 @@
     $('#colorMain').value = c;
     state.recent = [c, ...state.recent.filter((x) => x !== c)].slice(0, 6);
     renderRecent();
+    syncWheelToColor();
+  }
+
+  /* Point the wheel's brightness slider at the current colour. */
+  function syncWheelToColor() {
+    const hsv = hexToHsv(state.color);
+    const v = Math.round(hsv.v * 100);
+    if (document.activeElement !== $('#wheelValue')) {
+      $('#wheelValue').value = v;
+      $('#wheelValueOut').textContent = v;
+    }
+    wheel.value = Math.max(0.06, hsv.v || 0.06);
+    if ($('#colorWheel')) drawWheel();
   }
 
   /* ───────────────────────── pointer input ───────────────────────── */
@@ -619,7 +643,7 @@
     pointer.last = null;
 
     const layer = p.layers[p.activeLayer];
-    if (layer && layer.locked && !['select', 'eyedropper', 'pan'].includes(state.tool)) {
+    if (layer && layer.locked && !['select', 'lasso', 'eyedropper', 'pan'].includes(state.tool)) {
       toast('Layer is locked', 'bad');
       pointer.active = false;
       return;
@@ -651,6 +675,11 @@
 
       case 'select': {
         beginSelect(pt, e);
+        break;
+      }
+
+      case 'lasso': {
+        beginLasso(pt, e);
         break;
       }
 
@@ -706,6 +735,7 @@
     }
 
     if (state.tool === 'select') { moveSelect(pt, e); return; }
+    if (state.tool === 'lasso') { moveLasso(pt); return; }
 
     if (state.tool === 'brush' || state.tool === 'pencil') {
       const cel = SF.activeCel(p);
@@ -779,6 +809,7 @@
       status('Shape drawn');
     }
     if (tool === 'select') endSelect();
+    if (tool === 'lasso') endLasso();
     pointer.drawing = false;
     pointer.base = null;
     pointer.last = null;
@@ -799,6 +830,146 @@
     const d = cel.ctx.getImageData(x, y, 1, 1).data;
     if (d[3] === 0) return null;
     return SF.util.rgbToHex(d[0], d[1], d[2]);
+  }
+
+
+  /* ───────────────────────── lasso ───────────────────────── */
+  /* Points are stored in canvas space; the mask is a polygon. */
+  function lassoPath() { return state.lasso || []; }
+
+  function lassoBounds(pts) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    pts.forEach((q) => {
+      if (q.x < minX) minX = q.x;
+      if (q.y < minY) minY = q.y;
+      if (q.x > maxX) maxX = q.x;
+      if (q.y > maxY) maxY = q.y;
+    });
+    return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+  }
+
+  function pointInPolygon(px, py, pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+      if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+
+  /* Cut the polygon's pixels out of the cel into a floating buffer. */
+  function cutLasso(cel, pts, copy) {
+    const b = lassoBounds(pts);
+    const bx = Math.floor(b.x) - 1, by = Math.floor(b.y) - 1;
+    const bw = Math.ceil(b.w) + 2, bh = Math.ceil(b.h) + 2;
+    const buf = SF.util.makeCanvas(bw, bh);
+    const bctx = buf.getContext('2d', { willReadFrequently: true });
+    // clip to the polygon, then draw the cel through the clip
+    bctx.save();
+    bctx.beginPath();
+    pts.forEach((q, i) => (i ? bctx.lineTo(q.x - bx, q.y - by) : bctx.moveTo(q.x - bx, q.y - by)));
+    bctx.closePath();
+    bctx.clip();
+    bctx.drawImage(cel.canvas, -bx, -by);
+    bctx.restore();
+    if (!copy) {
+      // erase the same area from the cel
+      cel.ctx.save();
+      cel.ctx.globalCompositeOperation = 'destination-out';
+      cel.ctx.beginPath();
+      pts.forEach((q, i) => (i ? cel.ctx.lineTo(q.x, q.y) : cel.ctx.moveTo(q.x, q.y)));
+      cel.ctx.closePath();
+      cel.ctx.fill();
+      cel.ctx.restore();
+    }
+    return { canvas: buf, ctx: bctx, w: bw, h: bh, x: bx, y: by };
+  }
+
+  function beginLasso(pt, e) {
+    const cel = SF.activeCel(state.project);
+    if (!cel) return;
+    const pts = state.lasso;
+    const b = pts.length > 2 ? lassoBounds(pts) : null;
+    const inside = b && pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h
+      && pointInPolygon(pt.x, pt.y, pts);
+
+    if (inside) {
+      const buf = cutLasso(cel, pts, e.altKey);
+      state.floating = { canvas: buf.canvas, ctx: buf.ctx, w: buf.w, h: buf.h, x: buf.x, y: buf.y, poly: pts };
+      pointer.floating = true;
+      pointer.offset = { x: pt.x - buf.x, y: pt.y - buf.y };
+      requestRender();
+      return;
+    }
+    if (state.floating) dropFloating();
+    state.lasso = [{ x: pt.x, y: pt.y }];
+    pointer.lassoing = true;
+    requestRender();
+  }
+
+  function moveLasso(pt) {
+    if (pointer.floating && state.floating) {
+      const f = state.floating;
+      const nx = pt.x - pointer.offset.x;
+      const ny = pt.y - pointer.offset.y;
+      const dx = nx - f.x, dy = ny - f.y;
+      f.x = nx; f.y = ny;
+      state.lasso = state.lasso.map((q) => ({ x: q.x + dx, y: q.y + dy }));
+      requestRender();
+      return;
+    }
+    if (pointer.lassoing) {
+      const pts = state.lasso;
+      const last = pts[pts.length - 1];
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 1.5) {
+        pts.push({ x: pt.x, y: pt.y });
+        requestRender();
+      }
+    }
+  }
+
+  function endLasso() {
+    const cel = SF.activeCel(state.project);
+    if (pointer.floating && state.floating) {
+      const f = state.floating;
+      cel.ctx.drawImage(f.canvas, Math.round(f.x), Math.round(f.y));
+      const snapX = Math.round(f.x) - f.x, snapY = Math.round(f.y) - f.y;
+      if (snapX || snapY) state.lasso = state.lasso.map((q) => ({ x: q.x + snapX, y: q.y + snapY }));
+      state.floating = null;
+      pointer.floating = false;
+      commit();
+      requestRender();
+      status('Moved selection');
+      return;
+    }
+    if (pointer.lassoing) {
+      pointer.lassoing = false;
+      if (state.lasso.length < 4) state.lasso = [];
+      requestRender();
+      if (state.lasso.length) status('Lasso selection — drag inside it to move');
+    }
+  }
+
+  function dropLasso() {
+    const cel = SF.activeCel(state.project);
+    if (state.floating && cel) {
+      cel.ctx.drawImage(state.floating.canvas, Math.round(state.floating.x), Math.round(state.floating.y));
+      commit();
+    }
+    state.floating = null;
+    pointer.floating = false;
+    state.lasso = [];
+    requestRender();
+  }
+
+  function lassoSelectAll() {
+    const b = SF.contentBounds(SF.activeCel(state.project));
+    if (!b) { toast('Nothing to select on this layer', 'bad'); return; }
+    state.lasso = [
+      { x: b.x, y: b.y }, { x: b.x + b.w, y: b.y },
+      { x: b.x + b.w, y: b.y + b.h }, { x: b.x, y: b.y + b.h },
+    ];
+    requestRender();
   }
 
   /* ───────────────────────── selection / move ───────────────────────── */
@@ -906,7 +1077,9 @@
 
   /* ───────────────────────── tools & options UI ───────────────────────── */
   function setTool(tool) {
-    if (state.floating && tool !== 'select') dropFloating();
+    if (state.floating && tool !== 'select') {
+      if (state.lasso.length && tool !== 'lasso') dropLasso(); else dropFloating();
+    }
     state.tool = tool;
     el.stage.dataset.tool = tool;
     updateToolUI();
@@ -1079,6 +1252,7 @@
 
   /* ───────────────────────── keyboard ───────────────────────── */
   const KEY_TOOLS = {
+    a: 'lasso',
     b: 'brush', n: 'pencil', e: 'eraser', f: 'fill', l: 'line',
     r: 'rect', o: 'ellipse', v: 'select', i: 'eyedropper', h: 'pan',
   };
@@ -1113,7 +1287,7 @@
       case 'End': e.preventDefault(); goToFrame(state.project.frames - 1); return;
       case 'Backspace':
       case 'Delete': e.preventDefault(); deleteFrame(); return;
-      case 'Escape': clearSelection(); return;
+      case 'Escape': if (state.lasso.length) { dropLasso(); drawOverlay(); } else clearSelection(); return;
       case 'x': case 'X':
         $('#btnSwap').click(); return;
       case '[': state.size = clamp(state.size - 1, 1, 64); syncSize(); return;
@@ -1132,6 +1306,242 @@
     $('#sizeRange').value = state.size;
     $('#sizeOut').textContent = state.size;
   }
+
+
+
+  /* ───────────────────────── import an image ───────────────────────── */
+  function importImage(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const p = state.project;
+        const scale = Math.min(1, p.width / img.naturalWidth, p.height / img.naturalHeight);
+        const w = Math.max(1, Math.round(img.naturalWidth * scale));
+        const h = Math.max(1, Math.round(img.naturalHeight * scale));
+        const x = Math.round((p.width - w) / 2);
+        const y = Math.round((p.height - h) / 2);
+        const layer = SF.createLayer(file.name.replace(/\.[^.]+$/, '').slice(0, 24) || 'Image', 1);
+        p.layers.splice(p.activeLayer + 1, 0, layer);
+        SF.syncCels(p);
+        const cel = layer.cels[p.frame];
+        cel.ctx.imageSmoothingQuality = 'high';
+        cel.ctx.drawImage(img, x, y, w, h);
+        p.activeLayer = p.layers.indexOf(layer);
+        commit();
+        renderAll();
+        status('Imported ' + file.name);
+        toast('Image added on its own layer', 'good');
+        resolve();
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+      img.src = url;
+    });
+  }
+
+  $('#btnImportImage').addEventListener('click', () => $('#imageInput').click());
+  $('#imageInput').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      await loaderRun('Importing ' + file.name, async (report) => {
+        report(40);
+        await importImage(file);
+        report(95);
+      });
+    } catch (err) {
+      console.warn(err);
+      toast('Could not import that image', 'bad');
+    }
+  });
+
+  /* ───────────────────────── colour wheel ───────────────────────── */
+  const wheelEl = {
+    canvas: $('#colorWheel'),
+    hover: $('#wheelHover'),
+    value: $('#wheelValue'),
+    valueOut: $('#wheelValueOut'),
+  };
+  const wheel = {
+    mode: 'wheel',        // 'wheel' | 'triangle'
+    value: 1,             // brightness 0..1
+    dragging: false,
+    size: 256,
+    lastCss: { x: 0, y: 0 },  // the wheel canvas is drawn in CSS pixels
+  };
+
+  function hsvToRgb(h, s, v) {
+    h = ((h % 360) + 360) % 360;
+    const c = v * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = v - c;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; } else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  }
+  function rgbToHsv(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    let h = 0;
+    if (d) {
+      if (max === r) h = 60 * (((g - b) / d) % 6);
+      else if (max === g) h = 60 * ((b - r) / d + 2);
+      else h = 60 * ((r - g) / d + 4);
+    }
+    return { h: (h + 360) % 360, s: max ? d / max : 0, v: max };
+  }
+  function hsvToHex(h, s, v) {
+    const [r, g, b] = hsvToRgb(h, s, v);
+    return '#' + [r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('');
+  }
+  function hexToHsv(hex) {
+    const m = /^#?([\da-f]{6})$/i.exec(hex || '');
+    if (!m) return { h: 0, s: 0, v: 1 };
+    const n = parseInt(m[1], 16);
+    return rgbToHsv((n >> 16) & 255, (n >> 8) & 255, n & 255);
+  }
+
+  /* Draw the wheel (and the triangle overlay) at the canvas's CSS size. */
+  function drawWheel() {
+    const cv = wheelEl.canvas;
+    if (!cv) return;
+    const cssSize = cv.clientWidth || 196;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const px = Math.round(cssSize * dpr);
+    if (cv.width !== px) { cv.width = px; cv.height = px; }
+    wheel.size = cssSize;
+    const ctx = cv.getContext('2d');
+    const R = cssSize / 2;
+    const img = ctx.createImageData(px, px);
+    const d = img.data;
+    for (let y = 0; y < px; y++) {
+      for (let x = 0; x < px; x++) {
+        const dx = (x + 0.5) / dpr - R;
+        const dy = (y + 0.5) / dpr - R;
+        const dist = Math.hypot(dx, dy);
+        const i = (y * px + x) * 4;
+        if (dist > R) { d[i + 3] = 0; continue; }
+        let ang = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
+        if (ang < 0) ang += 360;
+        let sat = 1;
+        if (wheel.mode === 'triangle') {
+          // inside the inscribed triangle: saturation grows with distance from its centre
+          const k = Math.sqrt(3);
+          const h = -R / 2;
+          const inside = pointInTriangle(dx, dy, 0, h, -k * R / 2, R / 2, k * R / 2, R / 2);
+          if (inside) {
+            const s = triangleSaturation(dx, dy, R);
+            const rgb = hsvToRgb(ang, s, 1);
+            d[i] = rgb[0]; d[i + 1] = rgb[1]; d[i + 2] = rgb[2]; d[i + 3] = 255;
+            continue;
+          }
+        }
+        const rgb = hsvToRgb(ang, sat, 1);
+        d[i] = rgb[0]; d[i + 1] = rgb[1]; d[i + 2] = rgb[2]; d[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    // dim the wheel by brightness so the picked colour is what you see
+    if (wheel.value < 1) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = 'rgba(0,0,0,' + (1 - wheel.value) + ')';
+      ctx.fillRect(0, 0, px, px);
+      ctx.restore();
+    }
+    positionHover();
+  }
+
+  function pointInTriangle(px, py, x1, y1, x2, y2, x3, y3) {
+    const d1 = (px - x2) * (y1 - y2) - (x1 - x2) * (py - y2);
+    const d2 = (px - x3) * (y2 - y3) - (x2 - x3) * (py - y3);
+    const d3 = (px - x1) * (y3 - y1) - (x3 - x1) * (py - y1);
+    const neg = d1 < 0 || d2 < 0 || d3 < 0;
+    const pos = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(neg && pos);
+  }
+
+  /* 0 at the triangle's centre, 1 at its edges. */
+  function triangleSaturation(dx, dy, R) {
+    const h = -R / 2;
+    const maxDist = R * 0.75;
+    return Math.min(1, Math.hypot(dx, dy - h * 0.35) / maxDist);
+  }
+
+  function positionHover() {
+    const { x, y } = wheel.lastCss;
+    wheelEl.hover.hidden = !wheel.lastCss.set;
+    if (wheelEl.hover.hidden) return;
+    wheelEl.hover.style.left = x + 'px';
+    wheelEl.hover.style.top = y + 'px';
+    wheelEl.hover.style.background = state.color;
+  }
+
+  function pickFromWheel(clientX, clientY) {
+    const r = wheelEl.canvas.getBoundingClientRect();
+    const R = r.width / 2;
+    let dx = clientX - r.left - R;
+    let dy = clientY - r.top - R;
+    const dist = Math.hypot(dx, dy);
+    if (dist > R) { dx = (dx / dist) * R; dy = (dy / dist) * R; }
+    let ang = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
+    if (ang < 0) ang += 360;
+    let sat = Math.min(1, dist / R);
+    if (wheel.mode === 'triangle') {
+      const h = -R / 2;
+      const inside = pointInTriangle(dx, dy, 0, h, -(Math.sqrt(3) * R) / 2, R / 2, (Math.sqrt(3) * R) / 2, R / 2);
+      if (inside) sat = triangleSaturation(dx, dy, R);
+    }
+    wheel.lastCss = { x: dx + R, y: dy + R, set: true };
+    const hex = hsvToHex(ang, sat, wheel.value);
+    setColor(hex);
+    positionHover();
+  }
+
+  wheelEl.canvas.addEventListener('pointerdown', (e) => {
+    wheel.dragging = true;
+    wheelEl.canvas.setPointerCapture(e.pointerId);
+    pickFromWheel(e.clientX, e.clientY);
+  });
+  wheelEl.canvas.addEventListener('pointermove', (e) => {
+    if (wheel.dragging) pickFromWheel(e.clientX, e.clientY);
+  });
+  wheelEl.canvas.addEventListener('pointerup', (e) => {
+    wheel.dragging = false;
+    try { wheelEl.canvas.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  });
+  wheelEl.canvas.addEventListener('pointercancel', () => { wheel.dragging = false; });
+
+  wheelEl.value.addEventListener('input', (e) => {
+    wheel.value = Math.max(0.06, +e.target.value / 100);
+    wheelEl.valueOut.textContent = e.target.value;
+    const hsv = hexToHsv(state.color);
+    setColor(hsvToHex(hsv.h, hsv.s, wheel.value));
+    drawWheel();
+  });
+
+  $$('#wheelMode .seg').forEach((b) => {
+    b.addEventListener('click', () => {
+      wheel.mode = b.dataset.mode;
+      $$('#wheelMode .seg').forEach((x) => {
+        const on = x === b;
+        x.classList.toggle('on', on);
+        x.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      drawWheel();
+    });
+  });
+
+  $('#btnLassoAll').addEventListener('click', lassoSelectAll);
+  $('#btnLassoClear').addEventListener('click', () => {
+    if (state.floating) dropLasso(); else { state.lasso = []; requestRender(); }
+  });
+
+  $('#btnStudioSettings').addEventListener('click', openSettings);
 
   /* ───────────────────────── project library ───────────────────────── */
   /* Projects live in IndexedDB (no 5 MB localStorage ceiling, so the
@@ -1964,7 +2374,7 @@
     homeEls.app.hidden = false;
     requestAnimationFrame(() => {
       fitStage();
-      requestAnimationFrame(fitStage);
+      requestAnimationFrame(() => { fitStage(); drawWheel(); syncWheelToColor(); });
     });
   }
 
@@ -2100,6 +2510,8 @@
     renderPalette();
     paintStorageBadge();
     renderProjects();
+    drawWheel();
+    syncWheelToColor();
     wireSettingsPanel();
     applySettings({ timeline: true });
     syncSettingsUI();
@@ -2130,6 +2542,7 @@
       createFromForm, showHome, enterStudio, fitStage,
       settings, DEFAULT_SETTINGS, setSetting, applySettings, SETTINGS_KEY, exportFrame,
       current, openFromLibrary, saveCurrent, renderProjects, loaderRun, getIndex: () => libIndex,
+      wheel, drawWheel, importImage,
     };
   }
 

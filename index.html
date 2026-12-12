@@ -334,6 +334,7 @@
       <button class="btn btn-ghost" id="btnOpen" title="Open a Starframe file (.starframe.json)">Open</button>
       <button class="btn btn-ghost" id="btnSave" title="Save project file to disk (⌘S)">Save</button>
       <input type="file" id="fileInput" accept=".json,.starframe,application/json" hidden>
+  <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden>
     </div>
 
     <div class="topbar-spacer"></div>
@@ -409,14 +410,20 @@
       <button class="tool" data-tool="select" title="Move / select (V)" aria-label="Move">
         <svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L10 19z"/></svg>
       </button>
+      <button class="tool" data-tool="lasso" title="Lasso — freehand selection (A)" aria-label="Lasso">
+        <svg viewBox="0 0 24 24"><path d="M6.2 14.4C4.3 13.2 3 11.6 3 9.9 3 6.9 6.6 4.5 11 4.5s8 2.4 8 5.4-3.6 5.4-8 5.4c-1.1 0-2.2-.15-3.2-.4"/><path d="M7.8 14.9c-.3 1.1-.2 2.1.3 2.9"/><circle cx="8.6" cy="19.2" r="1.6"/></svg>
+      </button>
       <button class="tool" data-tool="eyedropper" title="Pick colour (I)" aria-label="Eyedropper">
-        <svg viewBox="0 0 24 24"><path d="M17.6 3.1a2.6 2.6 0 0 1 3.7 0l.6.6a2.6 2.6 0 0 1 0 3.7l-2 2-4.3-4.3z"/><path d="M14.7 6l3.3 3.3"/><path d="M15.5 8.5L7.2 16.8 4 20l.7-4.4 8.3-8.3z"/><path d="M5.6 14.4l4 4"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M12.6 10.1L5.3 17.4a1.7 1.7 0 0 0 0 2.4l.9.9a1.7 1.7 0 0 0 2.4 0l7.3-7.3"/><path d="M11.7 8.6l3.7 3.7"/><path d="M14.1 2.9l2.6 2.6a1.6 1.6 0 0 1 0 2.3l-2.3 2.3-4.9-4.9 2.3-2.3a1.6 1.6 0 0 1 2.3 0z"/><path d="M13.5 4.4l6.1 6.1"/></svg>
       </button>
       <div class="rail-sep"></div>
       <button class="tool" data-tool="pan" title="Pan the canvas (H or hold Space)" aria-label="Pan">
         <svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>
       </button>
       <div class="rail-spacer"></div>
+      <button class="tool" id="btnStudioSettings" title="Settings (⌘,)" aria-label="Settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>
+      </button>
       <button class="tool" id="btnSwap" title="Swap primary / secondary colour (X)" aria-label="Swap colours">
         <svg viewBox="0 0 24 24"><path d="M7 7h9l-3-3M17 17H8l3 3"/></svg>
       </button>
@@ -456,6 +463,11 @@
       <div class="opt-group" data-for="line rect ellipse">
         <label class="check"><input type="checkbox" id="shapeFilled"> Filled</label>
       </div>
+      <div class="opt-group" data-for="lasso">
+        <button class="btn btn-ghost btn-sm" id="btnLassoAll">Select all</button>
+        <button class="btn btn-ghost btn-sm" id="btnLassoClear">Deselect</button>
+        <span class="opt-hint">Draw around an area, then drag inside it.</span>
+      </div>
       <div class="opt-group" data-for="select">
         <button class="btn btn-ghost btn-sm" id="btnNudge">Select all</button>
         <button class="btn btn-ghost btn-sm" id="btnClearSel">Deselect</button>
@@ -463,7 +475,10 @@
       </div>
       <div class="options-spacer"></div>
       <div class="opt-group color-group">
-        <div class="swatches" id="swatches" aria-label="Recent colours"></div>
+        <button class="btn btn-ghost btn-sm import-btn" id="btnImportImage" title="Import an image as a new layer on this frame">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="M4 16.5l4.6-4.4a1.6 1.6 0 0 1 2.2 0l3.2 3.1 2-1.9a1.6 1.6 0 0 1 2.2 0L20 15"/></svg>
+          <span>Import image</span>
+        </button>
         <label class="opt">
           <span>Colour</span>
           <input type="color" id="colorMain" value="#ffffff" aria-label="Primary colour">
@@ -496,7 +511,22 @@
           <button class="btn btn-ghost btn-sm" id="btnResetPalette" title="Reset palette to defaults">Reset</button>
         </header>
         <div class="panel-body">
-          <div class="palette" id="palette" aria-label="Palette"></div>
+          <div class="wheel-head">
+            <span class="wheel-title" id="wheelTitle">Colour wheel</span>
+            <div class="segmented seg-sm" id="wheelMode" role="group" aria-label="Colour picker style">
+              <button type="button" class="seg on" data-mode="wheel" title="Colour wheel">Wheel</button>
+              <button type="button" class="seg" data-mode="triangle" title="Triangle inside the wheel">Triangle</button>
+            </div>
+          </div>
+          <div class="wheel-wrap">
+            <canvas id="colorWheel" width="256" height="256" aria-label="Colour wheel — click to pick a colour"></canvas>
+            <div class="wheel-hover" id="wheelHover" hidden></div>
+          </div>
+          <div class="value-row">
+            <span class="lbl-sm">Brightness</span>
+            <input type="range" id="wheelValue" min="0" max="100" value="100" aria-label="Brightness">
+            <output id="wheelValueOut">100</output>
+          </div>
           <div class="color-rows">
             <label class="field">
               <span>Primary</span>
@@ -506,6 +536,14 @@
               <span>Secondary</span>
               <input type="color" id="secondaryColor" value="#14161b">
             </label>
+          </div>
+          <div class="swatch-block">
+            <span class="lbl-sm">Recent</span>
+            <div class="swatches" id="swatches" aria-label="Recent colours"></div>
+          </div>
+          <div class="swatch-block">
+            <span class="lbl-sm">Palette</span>
+            <div class="palette" id="palette" aria-label="Palette"></div>
           </div>
         </div>
       </section>

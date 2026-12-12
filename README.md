@@ -30,7 +30,7 @@ python3 -m http.server 8000
 
 **Your projects** — every project is saved automatically in this browser (IndexedDB, artwork included) and listed on the start screen with a thumbnail, frame count and last-edited time. Click a card to open it — a loading bar covers the rebuild so big projects do not stutter. Each card's ⋯ menu renames, duplicates, downloads a `.starframe.json` copy, or deletes. Search and sort are in the header. In the Starframe desktop app the same library is stored on this computer instead.
 
-**Drawing** — brush with a stabiliser, hard pencil, eraser, line, rectangle, ellipse, fill bucket (tolerance + close gaps), eyedropper, move/select, pan. Right-drag paints with the secondary colour. `[` `]` change brush size, `X` swaps colours, `Shift` constrains lines and shapes.
+**Drawing** — brush with a stabiliser, hard pencil, eraser, line, rectangle, ellipse, fill bucket (tolerance + close gaps), eyedropper, rectangular move/select, freehand lasso select (`A`) — draw a loop, then drag inside it to move the pixels, ⌥-drag to copy — and pan. **Import image** in the options bar drops a picture onto a new layer, scaled to fit and centred. Right-drag paints with the secondary colour. `[` `]` change brush size, `X` swaps colours, `Shift` constrains lines and shapes.
 
 **Animation** — frame-per-layer timeline with thumbnails, add / duplicate / copy / paste / delete / reorder frames, multiple layers (add, duplicate, delete, hide, rename), playback with loop and adjustable fps.
 
@@ -38,13 +38,15 @@ python3 -m http.server 8000
 
 **Settings** (gear, or `⌘,`) — light or dark theme, reduce motion, default brush size / line smoothing / fill tolerance, right-drag colour, transparency checkerboard, auto-fit on resize, default zoom, onion skin and loop defaults for new projects, timeline frame width, export background and scale, plus the full shortcut list. Everything is saved in the browser and applied on load; *Reset to defaults* puts it all back.
 
-**Also** — multi-step undo/redo, palette plus recent colours, save/open `.starframe.json` projects, export the current frame as PNG, the animation as an animated GIF, or as WebM video.
+**Colour** — a colour wheel with a triangle mode (hue around the rim, saturation inside), a brightness slider, primary/secondary swatches, recent colours and the palette.
+
+**Also** — multi-step undo/redo, save/open `.starframe.json` projects, export the current frame as PNG, the animation as an animated GIF, or as WebM video.
 
 ## Keyboard
 
 | Key | Action |
 | --- | --- |
-| `B` `N` `E` `F` `L` `R` `O` `V` `I` `H` | brush, pencil, eraser, fill, line, rect, ellipse, move, eyedropper, pan |
+| `B` `N` `E` `F` `L` `R` `O` `V` `A` `I` `H` | brush, pencil, eraser, fill, line, rect, ellipse, move, lasso, eyedropper, pan |
 | `Space` | play / pause |
 | `←` `→` `Home` `End` | step frames |
 | `⌘Z` / `⇧⌘Z` | undo / redo |
