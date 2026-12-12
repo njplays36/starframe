@@ -610,7 +610,7 @@ input[type="color"]:focus-visible{outline:2px solid var(--accent);outline-offset
 /* colour wheel */
 .wheel-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:wrap;row-gap:6px}
 .wheel-title{font-size:11.5px;color:var(--ink-2)}
-.segmented.seg-sm{width:auto;padding:2px;flex:none}
+.segmented.seg-sm{width:auto;padding:2px;flex:none;align-self:flex-start}
 .segmented.seg-sm .seg{flex:0 0 auto;height:20px;padding:0 7px;font-size:11px;white-space:nowrap}
 .wheel-wrap{
   position:relative;align-self:center;flex:none;
@@ -627,6 +627,27 @@ input[type="color"]:focus-visible{outline:2px solid var(--accent);outline-offset
   transform:translate(-50%,-50%);pointer-events:none;
 }
 .value-row{display:flex;align-items:center;gap:var(--sp-2)}
+
+/* white → colour → black lightness slider (Flipaclip style) */
+.wheel-slider{
+  position:relative;
+  height:14px;flex:none;
+  margin:2px 0 6px;
+  border-radius:99px;
+  background:linear-gradient(90deg, #ffffff 0%, var(--sw-mid, #ff0000) 50%, #000000 100%);
+  box-shadow:inset 0 0 0 1px var(--line-2);
+  cursor:pointer;touch-action:none;
+}
+.wheel-slider:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wheel-slider-knob{
+  position:absolute;top:50%;left:100%;
+  width:18px;height:18px;border-radius:50%;
+  background:transparent;
+  border:2px solid #fff;
+  box-shadow:0 0 0 1px rgba(0,0,0,.55), 0 1px 3px rgba(0,0,0,.35);
+  transform:translate(-50%,-50%);
+  pointer-events:none;
+}
 .lbl-sm{font-size:11.5px;color:var(--ink-3);white-space:nowrap}
 .value-row input[type="range"]{flex:1 1 auto;min-width:0}
 .value-row output{font:11px var(--mono);color:var(--ink);min-width:24px;text-align:right}

@@ -564,16 +564,14 @@
     syncWheelToColor();
   }
 
-  /* Point the wheel's brightness slider at the current colour. */
+  /* Point the wheel and its lightness slider at the current colour. */
   function syncWheelToColor() {
     const hsv = hexToHsv(state.color);
-    const v = Math.round(hsv.v * 100);
-    if (document.activeElement !== $('#wheelValue')) {
-      $('#wheelValue').value = v;
-      $('#wheelValueOut').textContent = v;
+    wheel.value = hsv.v;
+    if ($('#colorWheel')) {
+      paintSlider();
+      positionHover();
     }
-    wheel.value = Math.max(0.06, hsv.v || 0.06);
-    if ($('#colorWheel')) drawWheel();
   }
 
   /* ───────────────────────── pointer input ───────────────────────── */
@@ -1358,18 +1356,25 @@
   });
 
   /* ───────────────────────── colour wheel ───────────────────────── */
+  /* Hue runs around the rim. Wheel mode: saturation grows outward from the
+     centre. Triangle mode: an equilateral triangle fills the rim and its
+     corners are the three primaries — saturation grows outward from the
+     middle of the triangle. Both modes share the same behaviour: a click
+     anywhere inside the active shape picks that colour, and the
+     white → colour → black slider below sets lightness for either. */
   const wheelEl = {
     canvas: $('#colorWheel'),
     hover: $('#wheelHover'),
-    value: $('#wheelValue'),
-    valueOut: $('#wheelValueOut'),
+    slider: $('#wheelSlider'),
+    knob: $('#wheelSliderKnob'),
   };
   const wheel = {
     mode: 'wheel',        // 'wheel' | 'triangle'
-    value: 1,             // brightness 0..1
+    value: 1,             // lightness of the picked colour, 0..1
     dragging: false,
-    size: 256,
-    lastCss: { x: 0, y: 0 },  // the wheel canvas is drawn in CSS pixels
+    draggingSlider: false,
+    lastCss: { x: 0, y: 0, set: false },
+    cssSize: 196,
   };
 
   function hsvToRgb(h, s, v) {
@@ -1405,101 +1410,129 @@
     return rgbToHsv((n >> 16) & 255, (n >> 8) & 255, n & 255);
   }
 
-  /* Draw the wheel (and the triangle overlay) at the canvas's CSS size. */
+  /* The triangle's three corners, relative to the wheel's centre. */
+  function triangleCorners(R) {
+    const r = R * 0.94;                       // just inside the rim
+    return [
+      { x: 0, y: -r },                        // top — red
+      { x: r * Math.cos(Math.PI / 6), y: r * Math.sin(Math.PI / 6) },   // lower right
+      { x: -r * Math.cos(Math.PI / 6), y: r * Math.sin(Math.PI / 6) },  // lower left
+    ];
+  }
+
+  function pointInTriangle(px, py, a, b, c) {
+    const d1 = (px - b.x) * (a.y - b.y) - (a.x - b.x) * (py - b.y);
+    const d2 = (px - c.x) * (b.y - c.y) - (b.x - c.x) * (py - c.y);
+    const d3 = (px - a.x) * (c.y - a.y) - (c.x - a.x) * (py - a.y);
+    const neg = d1 < 0 || d2 < 0 || d3 < 0;
+    const pos = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(neg && pos);
+  }
+
+  /* Saturation 0 at the triangle's centre, 1 at its edges. */
+  function triangleSaturation(dx, dy, R) {
+    const c = triangleCorners(R);
+    const cx = (c[0].x + c[1].x + c[2].x) / 3;
+    const cy = (c[0].y + c[1].y + c[2].y) / 3;
+    const inradius = R * 0.94 / 2;            // distance from centre to an edge
+    return Math.min(1, Math.hypot(dx - cx, dy - cy) / inradius);
+  }
+
+  /* Draw the wheel at its CSS size, honouring the current mode. */
   function drawWheel() {
     const cv = wheelEl.canvas;
     if (!cv) return;
-    const cssSize = cv.clientWidth || 196;
+    const cssSize = cv.clientWidth || wheel.cssSize || 196;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const px = Math.round(cssSize * dpr);
-    if (cv.width !== px) { cv.width = px; cv.height = px; }
-    wheel.size = cssSize;
+    if (cv.width !== px || cv.height !== px) { cv.width = px; cv.height = px; }
+    wheel.cssSize = cssSize;
     const ctx = cv.getContext('2d');
     const R = cssSize / 2;
+    const tri = triangleCorners(R);
     const img = ctx.createImageData(px, px);
     const d = img.data;
     for (let y = 0; y < px; y++) {
       for (let x = 0; x < px; x++) {
         const dx = (x + 0.5) / dpr - R;
         const dy = (y + 0.5) / dpr - R;
-        const dist = Math.hypot(dx, dy);
         const i = (y * px + x) * 4;
-        if (dist > R) { d[i + 3] = 0; continue; }
         let ang = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
         if (ang < 0) ang += 360;
-        let sat = 1;
+        let sat;
         if (wheel.mode === 'triangle') {
-          // inside the inscribed triangle: saturation grows with distance from its centre
-          const k = Math.sqrt(3);
-          const h = -R / 2;
-          const inside = pointInTriangle(dx, dy, 0, h, -k * R / 2, R / 2, k * R / 2, R / 2);
-          if (inside) {
-            const s = triangleSaturation(dx, dy, R);
-            const rgb = hsvToRgb(ang, s, 1);
-            d[i] = rgb[0]; d[i + 1] = rgb[1]; d[i + 2] = rgb[2]; d[i + 3] = 255;
-            continue;
-          }
+          if (!pointInTriangle(dx, dy, tri[0], tri[1], tri[2])) { d[i + 3] = 0; continue; }
+          sat = triangleSaturation(dx, dy, R);
+        } else {
+          const dist = Math.hypot(dx, dy);
+          if (dist > R) { d[i + 3] = 0; continue; }
+          sat = Math.min(1, dist / R);
         }
         const rgb = hsvToRgb(ang, sat, 1);
         d[i] = rgb[0]; d[i + 1] = rgb[1]; d[i + 2] = rgb[2]; d[i + 3] = 255;
       }
     }
     ctx.putImageData(img, 0, 0);
-    // dim the wheel by brightness so the picked colour is what you see
-    if (wheel.value < 1) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'source-atop';
-      ctx.fillStyle = 'rgba(0,0,0,' + (1 - wheel.value) + ')';
-      ctx.fillRect(0, 0, px, px);
-      ctx.restore();
-    }
+    paintSlider();
     positionHover();
   }
 
-  function pointInTriangle(px, py, x1, y1, x2, y2, x3, y3) {
-    const d1 = (px - x2) * (y1 - y2) - (x1 - x2) * (py - y2);
-    const d2 = (px - x3) * (y2 - y3) - (x2 - x3) * (py - y3);
-    const d3 = (px - x1) * (y3 - y1) - (x3 - x1) * (py - y1);
-    const neg = d1 < 0 || d2 < 0 || d3 < 0;
-    const pos = d1 > 0 || d2 > 0 || d3 > 0;
-    return !(neg && pos);
-  }
-
-  /* 0 at the triangle's centre, 1 at its edges. */
-  function triangleSaturation(dx, dy, R) {
-    const h = -R / 2;
-    const maxDist = R * 0.75;
-    return Math.min(1, Math.hypot(dx, dy - h * 0.35) / maxDist);
-  }
-
-  function positionHover() {
-    const { x, y } = wheel.lastCss;
-    wheelEl.hover.hidden = !wheel.lastCss.set;
-    if (wheelEl.hover.hidden) return;
-    wheelEl.hover.style.left = x + 'px';
-    wheelEl.hover.style.top = y + 'px';
-    wheelEl.hover.style.background = state.color;
-  }
-
+  /* Pick the colour under a point in the wheel. Returns false outside the shape. */
   function pickFromWheel(clientX, clientY) {
     const r = wheelEl.canvas.getBoundingClientRect();
     const R = r.width / 2;
-    let dx = clientX - r.left - R;
-    let dy = clientY - r.top - R;
-    const dist = Math.hypot(dx, dy);
-    if (dist > R) { dx = (dx / dist) * R; dy = (dy / dist) * R; }
+    const dx = clientX - r.left - R;
+    const dy = clientY - r.top - R;
+    const tri = triangleCorners(R);
     let ang = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
     if (ang < 0) ang += 360;
-    let sat = Math.min(1, dist / R);
+    let sat;
     if (wheel.mode === 'triangle') {
-      const h = -R / 2;
-      const inside = pointInTriangle(dx, dy, 0, h, -(Math.sqrt(3) * R) / 2, R / 2, (Math.sqrt(3) * R) / 2, R / 2);
-      if (inside) sat = triangleSaturation(dx, dy, R);
+      if (!pointInTriangle(dx, dy, tri[0], tri[1], tri[2])) return false;
+      sat = triangleSaturation(dx, dy, R);
+    } else {
+      const dist = Math.hypot(dx, dy);
+      if (dist > R) return false;
+      sat = Math.min(1, dist / R);
     }
     wheel.lastCss = { x: dx + R, y: dy + R, set: true };
-    const hex = hsvToHex(ang, sat, wheel.value);
-    setColor(hex);
+    setColor(hsvToHex(ang, sat, wheel.value));
     positionHover();
+    return true;
+  }
+
+  function positionHover() {
+    const hov = wheelEl.hover;
+    if (!hov) return;
+    hov.hidden = !wheel.lastCss.set;
+    if (hov.hidden) return;
+    hov.style.left = wheel.lastCss.x + 'px';
+    hov.style.top = wheel.lastCss.y + 'px';
+    hov.style.background = state.color;
+  }
+
+  /* White → hue → black slider under the wheel. */
+  function paintSlider() {
+    const s = wheelEl.slider;
+    if (!s) return;
+    const hsv = hexToHsv(state.color);
+    const mid = hsvToHex(hsv.h, Math.max(hsv.s, 0.85), 1);
+    s.style.setProperty('--sw-mid', mid);
+    const pos = Math.round((1 - wheel.value) * 100);
+    wheelEl.knob.style.left = (100 - pos) + '%';
+    s.setAttribute('aria-valuenow', String(pos));
+  }
+
+  function setWheelValue(v) {
+    wheel.value = Math.max(0, Math.min(1, v));
+    const hsv = hexToHsv(state.color);
+    setColor(hsvToHex(hsv.h, hsv.s, Math.max(0, wheel.value)));
+  }
+
+  function sliderFromEvent(e) {
+    const r = wheelEl.slider.getBoundingClientRect();
+    const t = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    setWheelValue(1 - t);
   }
 
   wheelEl.canvas.addEventListener('pointerdown', (e) => {
@@ -1516,12 +1549,19 @@
   });
   wheelEl.canvas.addEventListener('pointercancel', () => { wheel.dragging = false; });
 
-  wheelEl.value.addEventListener('input', (e) => {
-    wheel.value = Math.max(0.06, +e.target.value / 100);
-    wheelEl.valueOut.textContent = e.target.value;
-    const hsv = hexToHsv(state.color);
-    setColor(hsvToHex(hsv.h, hsv.s, wheel.value));
-    drawWheel();
+  wheelEl.slider.addEventListener('pointerdown', (e) => {
+    wheel.draggingSlider = true;
+    wheelEl.slider.setPointerCapture(e.pointerId);
+    sliderFromEvent(e);
+  });
+  wheelEl.slider.addEventListener('pointermove', (e) => { if (wheel.draggingSlider) sliderFromEvent(e); });
+  wheelEl.slider.addEventListener('pointerup', (e) => {
+    wheel.draggingSlider = false;
+    try { wheelEl.slider.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  });
+  wheelEl.slider.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { e.preventDefault(); setWheelValue(wheel.value - 0.05); }
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { e.preventDefault(); setWheelValue(wheel.value + 0.05); }
   });
 
   $$('#wheelMode .seg').forEach((b) => {
@@ -1532,6 +1572,7 @@
         x.classList.toggle('on', on);
         x.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
+      wheel.lastCss.set = false;
       drawWheel();
     });
   });

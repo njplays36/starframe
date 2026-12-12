@@ -514,18 +514,18 @@
           <div class="wheel-head">
             <span class="wheel-title" id="wheelTitle">Colour wheel</span>
             <div class="segmented seg-sm" id="wheelMode" role="group" aria-label="Colour picker style">
-              <button type="button" class="seg on" data-mode="wheel" title="Colour wheel">Wheel</button>
-              <button type="button" class="seg" data-mode="triangle" title="Triangle inside the wheel">Triangle</button>
+              <button type="button" class="seg on" data-mode="wheel" title="Colour wheel" aria-pressed="true">Wheel</button>
+              <button type="button" class="seg" data-mode="triangle" title="Colour triangle" aria-pressed="false">Triangle</button>
             </div>
           </div>
           <div class="wheel-wrap">
             <canvas id="colorWheel" width="256" height="256" aria-label="Colour wheel — click to pick a colour"></canvas>
             <div class="wheel-hover" id="wheelHover" hidden></div>
           </div>
-          <div class="value-row">
-            <span class="lbl-sm">Brightness</span>
-            <input type="range" id="wheelValue" min="0" max="100" value="100" aria-label="Brightness">
-            <output id="wheelValueOut">100</output>
+          <div class="wheel-slider" id="wheelSlider" role="slider" tabindex="0"
+               aria-label="Lightness — white at the left, black at the right"
+               aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
+            <div class="wheel-slider-knob" id="wheelSliderKnob"></div>
           </div>
           <div class="color-rows">
             <label class="field">
