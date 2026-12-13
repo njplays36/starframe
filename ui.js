@@ -1573,6 +1573,8 @@
         x.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
       wheel.lastCss.set = false;
+      $('#colorWheel').parentElement.classList.toggle('mode-wheel', wheel.mode === 'wheel');
+      $('#colorWheel').parentElement.classList.toggle('mode-triangle', wheel.mode === 'triangle');
       drawWheel();
     });
   });
@@ -1583,6 +1585,31 @@
   });
 
   $('#btnStudioSettings').addEventListener('click', openSettings);
+
+
+  /* ───────────────────────── panels collapse ───────────────────────── */
+  const PANELS_KEY = 'starframe.panelsCollapsed.v1';
+  function setPanelsCollapsed(collapsed, opts = {}) {
+    const app = homeEls.app;
+    app.classList.toggle('panels-closed', !!collapsed);
+    const btn = $('#btnCollapsePanels');
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    btn.title = collapsed ? 'Show the colour, onion skin and layer panels' : 'Collapse the panels to see more canvas';
+    try { localStorage.setItem(PANELS_KEY, collapsed ? '1' : '0'); } catch (err) { /* ignore */ }
+    if (!homeEls.app.hidden) {
+      // the stage just changed width: refit so the artwork stays centred
+      requestAnimationFrame(() => {
+        fitStage();
+        requestAnimationFrame(() => {
+          fitStage();
+          if (!collapsed) drawWheel();
+        });
+      });
+    }
+    if (opts.announce) toast(collapsed ? 'Panels hidden — more canvas' : 'Panels shown');
+  }
+  function panelsCollapsed() { return homeEls.app.classList.contains('panels-closed'); }
+  $('#btnCollapsePanels').addEventListener('click', () => setPanelsCollapsed(!panelsCollapsed(), { announce: true }));
 
   /* ───────────────────────── project library ───────────────────────── */
   /* Projects live in IndexedDB (no 5 MB localStorage ceiling, so the
@@ -2551,6 +2578,10 @@
     renderPalette();
     paintStorageBadge();
     renderProjects();
+    try {
+      if (localStorage.getItem(PANELS_KEY) === '1') setPanelsCollapsed(true);
+    } catch (err) { /* ignore */ }
+    $('#colorWheel').parentElement.classList.add('mode-wheel');
     drawWheel();
     syncWheelToColor();
     wireSettingsPanel();
@@ -2583,7 +2614,7 @@
       createFromForm, showHome, enterStudio, fitStage,
       settings, DEFAULT_SETTINGS, setSetting, applySettings, SETTINGS_KEY, exportFrame,
       current, openFromLibrary, saveCurrent, renderProjects, loaderRun, getIndex: () => libIndex,
-      wheel, drawWheel, importImage,
+      wheel, drawWheel, importImage, setPanelsCollapsed, panelsCollapsed,
     };
   }
 
