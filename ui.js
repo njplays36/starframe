@@ -297,16 +297,35 @@
       const name = document.createElement('input');
       name.className = 'layer-name';
       name.value = layer.name;
-      name.setAttribute('aria-label', 'Layer name');
-      name.addEventListener('click', (e) => e.stopPropagation());
-      name.addEventListener('change', () => {
-        layer.name = name.value.trim() || layer.name;
-        name.value = layer.name;
-        commit(); renderTimeline();
-      });
-      name.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') name.blur();
+      name.readOnly = true;
+      name.setAttribute('aria-label', 'Layer name — double-click to rename');
+      name.title = 'Double-click to rename';
+      name.addEventListener('click', (e) => {
+        // a single click selects the layer; a double-click starts renaming
         e.stopPropagation();
+        if (name.readOnly) {
+          state.project.activeLayer = i;
+          renderCanvas();
+          drawOverlay();
+        }
+      });
+      // the name is read-only until renamed, so the double-click is caught here
+      name.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        startRename(name, layer, i);
+      });
+      row.addEventListener('dblclick', (e) => {
+        if (e.target === eye) return;
+        e.stopPropagation();
+        selectLayer(i);
+        startRename(name, layer, i);
+      });
+      name.addEventListener('change', () => finishRename(name, layer));
+      name.addEventListener('blur', () => finishRename(name, layer));
+      name.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); name.blur(); }
+        if (e.key === 'Escape') { name.value = layer.name; name.readOnly = true; name.blur(); }
       });
 
       const meta = document.createElement('span');
@@ -314,7 +333,11 @@
       meta.textContent = String(i + 1).padStart(2, '0');
 
       row.append(eye, name, meta);
-      row.addEventListener('click', () => selectLayer(i));
+      row.addEventListener('click', () => {
+        // rebuild only when another layer becomes active, so a double-click can land on the same row
+        if (state.project.activeLayer === i) return;
+        selectLayer(i);
+      });
       row.addEventListener('keydown', (e) => { if (e.key === 'Enter') selectLayer(i); });
       el.layerList.appendChild(row);
     }
@@ -1268,6 +1291,7 @@
           e.shiftKey ? redoStep() : undoStep();
           return;
         case 's': e.preventDefault(); saveProject(); return;
+        case 'e': e.preventDefault(); downloadProjectFile(); return;
         case 'd': e.preventDefault(); duplicateFrame(); return;
         case 'c': e.preventDefault(); copyFrame(); return;
         case 'v': e.preventDefault(); pasteFrame(); return;
@@ -1710,6 +1734,7 @@
       layers: p.layers.length,
       thumb: makeThumb(p),
       data: SF.serialize(p),
+      fromFile: !!current.fromFile,
     };
     return libPut(record).then(() => {
       current.createdAt = record.createdAt;
@@ -1791,6 +1816,7 @@
       current.id = record.id;
       current.createdAt = record.createdAt;
       current.savedAt = record.savedAt;
+      current.fromFile = !!record.fromFile;
       setDirty(false);
       installProject(project);
       report(95);
@@ -1925,7 +1951,7 @@
     };
     add('Rename', () => renameProject(entry));
     add('Duplicate', () => duplicateProject(entry));
-    add('Download file', () => downloadProject(entry));
+    add('Export .str', () => downloadProject(entry));
     add('Delete', () => deleteProject(entry), true);
     card.appendChild(menu);
     const close = (ev) => {
@@ -1978,7 +2004,7 @@
       const record = await libGet(entry.id);
       if (!record) throw new Error('missing');
       const name = (record.name || 'starframe').trim().replace(/[^\w\- ]+/g, '').replace(/\s+/g, '-').toLowerCase() || 'starframe';
-      download(new Blob([JSON.stringify(record.data)], { type: 'application/json' }), name + '.starframe.json');
+      download(new Blob([JSON.stringify(record.data)], { type: FILE_MIME }), name + FILE_EXT);
       toast('Downloaded', 'good');
     } catch (err) { console.warn(err); toast('Download failed', 'bad'); }
   }
@@ -2014,6 +2040,58 @@
     if (document.visibilityState === 'hidden' && current.id) saveCurrent().catch(() => {});
   });
 
+
+  /* Rename a layer in place: the name input only takes text while editing. */
+  function startRename(input, layer, index) {
+    if (state.project.layers[index] !== layer) return;
+    input.readOnly = false;
+    input.classList.add('editing');
+    input.focus({ preventScroll: true });
+    input.select();
+  }
+  function finishRename(input, layer) {
+    if (input.readOnly) return;
+    const next = input.value.trim();
+    input.readOnly = true;
+    input.classList.remove('editing');
+    if (!next || next === layer.name) { input.value = layer.name; return; }
+    layer.name = next.slice(0, 40);
+    input.value = layer.name;
+    commit();
+    renderTimeline();
+    status('Layer renamed to “' + layer.name + '”');
+  }
+
+  /* ── project files: .str (JSON inside, one file for save, open and export) ── */
+  const FILE_EXT = '.str';
+  const FILE_MIME = 'application/x-starframe';
+
+  /* Open a .str from the operating system (double-click, drag onto the app). */
+  function openFromFile(file) {
+    return loaderRun('Opening ' + file.name, async (report) => {
+      const data = await readProjectFile(file);
+      report(55);
+      const proj = await SF.deserialize(data);
+      report(85);
+      current.id = SF.util.uid('p');
+      current.createdAt = Date.now();
+      current.fromFile = true;
+      installProject(proj);
+    }).then(() => {
+      saveCurrent('Opened ' + file.name).catch(() => {});
+    });
+  }
+
+  /* Read a project file, whatever it is named or typed. */
+  function readProjectFile(file) {
+    return file.text().then((text) => {
+      let data;
+      try { data = JSON.parse(text); } catch (err) { throw new Error('not-json'); }
+      if (!data || data.app !== 'starframe') throw new Error('not-starframe');
+      return data;
+    });
+  }
+
   /* ───────────────────────── save / open / export ───────────────────────── */
   function download(blob, filename) {
     const url = URL.createObjectURL(blob);
@@ -2030,17 +2108,17 @@
     return (state.project.name || 'starframe').trim().replace(/[^\w\- ]+/g, '').replace(/\s+/g, '-').toLowerCase() || 'starframe';
   }
 
-  /* Save button: to the project library (and the file, when it was opened from one). */
+  /* Save button: to the project library. ⌘E exports a .str copy. */
   function saveProject() {
     const wasNew = !current.savedAt;
     saveCurrent(wasNew ? 'Saved to your projects' : 'Saved').catch(() => {});
   }
 
-  /* Download a .starframe.json copy of the current project. */
+  /* Download a .str copy of the current project. */
   function downloadProjectFile() {
     const data = SF.serialize(state.project);
-    download(new Blob([JSON.stringify(data)], { type: 'application/json' }), safeName() + '.starframe.json');
-    toast('File downloaded', 'good');
+    download(new Blob([JSON.stringify(data)], { type: FILE_MIME }), safeName() + FILE_EXT);
+    toast('Exported ' + safeName() + FILE_EXT, 'good');
   }
 
   $('#projectName').addEventListener('change', (e) => {
@@ -2056,14 +2134,13 @@
     e.target.value = '';
     if (!file) return;
     try {
-      const text = await file.text();
-      const data = JSON.parse(text);
-      if (data.app !== 'starframe') throw new Error('Not a Starframe file');
+      const data = await readProjectFile(file);
       await loaderRun('Opening ' + file.name, async (report) => {
         const proj = await SF.deserialize(data);
         report(80);
         current.id = SF.util.uid('p');
         current.createdAt = Date.now();
+        current.fromFile = true;
         installProject(proj);
       });
       saveCurrent('Opened ' + file.name).catch(() => {});
@@ -2496,6 +2573,7 @@
     current.id = SF.util.uid('p');
     current.createdAt = Date.now();
     current.savedAt = 0;
+    current.fromFile = false;
     installProject(p);
     status('Ready — pick a tool and draw');
     saveCurrent('Project created').catch(() => {});
@@ -2613,7 +2691,7 @@
       setTool, undoStep, redoStep, goToFrame, SF, commit,
       createFromForm, showHome, enterStudio, fitStage,
       settings, DEFAULT_SETTINGS, setSetting, applySettings, SETTINGS_KEY, exportFrame,
-      current, openFromLibrary, saveCurrent, renderProjects, loaderRun, getIndex: () => libIndex,
+      current, openFromLibrary, openFromFile, saveCurrent, renderProjects, loaderRun, getIndex: () => libIndex,
       wheel, drawWheel, importImage, setPanelsCollapsed, panelsCollapsed,
     };
   }

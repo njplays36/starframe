@@ -79,7 +79,7 @@
 
       <div class="create-actions">
         <button class="btn btn-primary btn-lg" id="btnCreate">Create project</button>
-        <button class="btn btn-ghost btn-lg" id="btnOpenHome" title="Open a saved .starframe file">Open a file</button>
+        <button class="btn btn-ghost btn-lg" id="btnOpenHome" title="Open a saved Starframe project (.str)">Open a file</button>
       </div>
     </section>
   </main>
@@ -331,9 +331,9 @@
 
     <div class="topbar-group file-group">
       <button class="btn btn-ghost" id="btnNew" title="New project (clears the canvas)">New</button>
-      <button class="btn btn-ghost" id="btnOpen" title="Open a Starframe file (.starframe.json)">Open</button>
+      <button class="btn btn-ghost" id="btnOpen" title="Open a Starframe project (.str)">Open</button>
       <button class="btn btn-ghost" id="btnSave" title="Save project file to disk (⌘S)">Save</button>
-      <input type="file" id="fileInput" accept=".json,.starframe,application/json" hidden>
+      <input type="file" id="fileInput" accept=".str,.json,.starframe,application/json" hidden>
   <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden>
     </div>
 
@@ -512,7 +512,7 @@
           <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
         </button>
       </div>
-      <section class="panel">
+      <section class="panel panel-colour">
         <header class="panel-head">
           <h2>Colour</h2>
           <button class="btn btn-ghost btn-sm" id="btnResetPalette" title="Reset palette to defaults">Reset</button>

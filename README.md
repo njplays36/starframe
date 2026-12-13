@@ -28,11 +28,11 @@ python3 -m http.server 8000
 
 **Start screen** — name the project, type a frame rate, set the canvas size (or pick 16:9, square, vertical). *Create project* drops you into the studio.
 
-**Your projects** — every project is saved automatically in this browser (IndexedDB, artwork included) and listed on the start screen with a thumbnail, frame count and last-edited time. Click a card to open it — a loading bar covers the rebuild so big projects do not stutter. Each card's ⋯ menu renames, duplicates, downloads a `.starframe.json` copy, or deletes. Search and sort are in the header. In the Starframe desktop app the same library is stored on this computer instead.
+**Your projects** — every project is saved automatically in this browser (IndexedDB, artwork included) and listed on the start screen with a thumbnail, frame count and last-edited time. Click a card to open it — a loading bar covers the rebuild so big projects do not stutter. Each card's ⋯ menu renames, duplicates, downloads a `.str` copy, or deletes. Search and sort are in the header. In the Starframe desktop app the same library is stored on this computer instead.
 
 **Drawing** — brush with a stabiliser, hard pencil, eraser, line, rectangle, ellipse, fill bucket (tolerance + close gaps), eyedropper, rectangular move/select, freehand lasso select (`A`) — draw a loop, then drag inside it to move the pixels, ⌥-drag to copy — and pan. **Import image** in the options bar drops a picture onto a new layer, scaled to fit and centred. Right-drag paints with the secondary colour. `[` `]` change brush size, `X` swaps colours, `Shift` constrains lines and shapes.
 
-**Animation** — frame-per-layer timeline with thumbnails, add / duplicate / copy / paste / delete / reorder frames, multiple layers (add, duplicate, delete, hide, rename), playback with loop and adjustable fps.
+**Animation** — frame-per-layer timeline with thumbnails, add / duplicate / copy / paste / delete / reorder frames, multiple layers (add, duplicate, delete, hide; double-click a layer name to rename it), playback with loop and adjustable fps.
 
 **Onion skin** — previous frames in pink, next frames in green, with counts and opacity.
 
@@ -40,7 +40,7 @@ python3 -m http.server 8000
 
 **Colour** — a colour wheel with a triangle mode (hue around the rim, saturation inside), a brightness slider, primary/secondary swatches, recent colours and the palette.
 
-**Also** — multi-step undo/redo, save/open `.starframe.json` projects, export the current frame as PNG, the animation as an animated GIF, or as WebM video.
+**Also** — multi-step undo/redo, save/open `.str` projects (⌘S saves to your library, ⌘E exports a `.str`), export the current frame as PNG, the animation as an animated GIF, or as WebM video.
 
 ## Keyboard
 
@@ -58,7 +58,7 @@ python3 -m http.server 8000
 
 ## Project file
 
-`.starframe.json` holds the project name, canvas size, fps, layers, and every cel as a PNG data URL, so a file opens anywhere the app runs.
+`.str` holds the project name, canvas size, fps, layers, and every cel as a PNG data URL, so a file opens anywhere the app runs — double-click it, or use Open.
 
 ## Licence
 
